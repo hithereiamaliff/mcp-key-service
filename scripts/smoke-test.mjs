@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { randomBytes } from 'node:crypto';
+import { generateKeyPairSync, randomBytes } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
@@ -164,6 +164,38 @@ async function run() {
   assert.deepEqual(
     connectorList.body.connectors['google-play-console'].fields.map((field) => field.key),
     ['play_service_account_json', 'play_default_package', 'play_developer_id', 'play_allow_writes'],
+  );
+
+  // App Store Connect connector: a Team API key (Issuer ID, Key ID, .p8 key). The portal's one-line
+  // field strips the .p8's line breaks, so every form the MCP server accepts must pass here too.
+  const asc = (credentials) => validateCredentials('app-store-connect', credentials);
+  const p8 = generateKeyPairSync('ec', { namedCurve: 'prime256v1' }).privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+  const ascKey = { asc_issuer_id: '69a6de7a-1234-47e3-e053-5b8c7c11a4d1', asc_key_id: '2X9R4HXF34', asc_private_key: p8 };
+  assert.equal(asc(ascKey).valid, true);
+  assert.equal(asc({ ...ascKey, asc_private_key: p8.replace(/\n/g, '') }).valid, true, 'line breaks stripped by the one-line field');
+  assert.equal(asc({ ...ascKey, asc_private_key: p8.replace(/\n/g, '\\n') }).valid, true, 'literal \\n escapes');
+  assert.equal(asc({ ...ascKey, asc_private_key: Buffer.from(p8).toString('base64') }).valid, true, 'base64 of the whole file');
+  assert.equal(asc({ ...ascKey, asc_private_key: p8.replace(/-----[A-Z ]+-----/g, '').replace(/\s+/g, '') }).valid, true, 'bare base64 body');
+  assert.equal(
+    asc({ ...ascKey, asc_key_id: 'AuthKey_2X9R4HXF34.p8', asc_default_app: 'com.example.app', asc_vendor_number: '85012345', asc_allow_writes: 'yes' }).valid,
+    true,
+  );
+  assert.equal(asc({ ...ascKey, asc_default_app: '1234567890' }).valid, true, 'an Apple ID works as the default app');
+  assert.match(asc({}).error, /Missing required field: Issuer ID/);
+  assert.match(asc({ ...ascKey, asc_issuer_id: 'not-a-uuid' }).error, /Issuer ID must be a UUID/);
+  assert.match(asc({ ...ascKey, asc_key_id: 'ABC' }).error, /Key ID must be 10 letters and digits/);
+  assert.match(asc({ ...ascKey, asc_private_key: 'not a key' }).error, /could not be read/);
+  const rsaKey = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+  assert.match(asc({ ...ascKey, asc_private_key: rsaKey }).error, /not an App Store Connect API key/);
+  assert.match(asc({ ...ascKey, asc_default_app: 'my app' }).error, /Default App/);
+  assert.match(asc({ ...ascKey, asc_vendor_number: '12ab' }).error, /Vendor Number/);
+  assert.equal(isServerAllowed('app-store-connect', 'app-store-connect'), true);
+  assert.equal(isServerAllowed('app-store-connect', 'google-play-console'), false);
+  assert.equal(CONNECTORS['app-store-connect'].urlPath, 'appstoreconnect');
+  assert.equal(connectorList.body.connectors['app-store-connect'].validate, undefined);
+  assert.deepEqual(
+    connectorList.body.connectors['app-store-connect'].fields.map((field) => field.key),
+    ['asc_issuer_id', 'asc_key_id', 'asc_private_key', 'asc_default_app', 'asc_vendor_number', 'asc_allow_writes'],
   );
 
   const registerPage = await request('/register', { redirect: 'manual' });

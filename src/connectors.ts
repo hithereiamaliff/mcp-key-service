@@ -1,3 +1,5 @@
+import { createPrivateKey } from 'node:crypto';
+
 export interface ConnectorField {
   key: string;
   label: string;
@@ -75,6 +77,56 @@ function validateGooglePlayConsole(credentials: Record<string, unknown>): string
   if (developerId && !/^\d{5,25}$/.test(developerId)) {
     return 'The Developer Account ID must be the number in your Play Console URL (play.google.com/console/developers/<number>).';
   }
+  return undefined;
+}
+
+// App Store Connect: rebuild a .p8 key the same way the MCP server does (normalizePrivateKey in
+// mcp-appstoreconnect/src/apple/auth.ts), so the portal accepts exactly what the server can use:
+// line breaks removed by the one-line field, spaces or "\n" escapes instead of line breaks,
+// base64 of the whole file, or only the base64 body.
+function rebuildAppStoreKey(text: string): string {
+  const cleaned = text.replace(/\\r/g, '').replace(/\\n/g, '\n').replace(/\r\n?/g, '\n').trim();
+  const armoured = /-----BEGIN ([A-Z0-9 ]+)-----([\s\S]*?)-----END \1-----/.exec(cleaned);
+  if (armoured) {
+    const lines = armoured[2].replace(/\s+/g, '').match(/.{1,64}/g) ?? [];
+    return `-----BEGIN ${armoured[1]}-----\n${lines.join('\n')}\n-----END ${armoured[1]}-----\n`;
+  }
+  const compact = cleaned.replace(/\s+/g, '');
+  if (/^[A-Za-z0-9+/=_-]+$/.test(compact)) {
+    // base64 of the whole file? Then the decoded text has the BEGIN line.
+    const decoded = Buffer.from(compact, 'base64').toString('utf8');
+    if (decoded.includes('-----BEGIN ')) return rebuildAppStoreKey(decoded);
+    // Otherwise treat it as the bare base64 body of a PKCS#8 key (what a .p8 holds).
+    const lines = compact.match(/.{1,64}/g) ?? [];
+    return `-----BEGIN PRIVATE KEY-----\n${lines.join('\n')}\n-----END PRIVATE KEY-----\n`;
+  }
+  return cleaned;
+}
+
+// App Store Connect: a Team API key (Issuer ID + Key ID + .p8 private key), plus optional
+// settings checked with the same rules the MCP server uses.
+function validateAppStoreConnect(credentials: Record<string, unknown>): string | undefined {
+  const value = (key: string) => (typeof credentials[key] === 'string' ? (credentials[key] as string) : '');
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value('asc_issuer_id'))) {
+    return 'The Issuer ID must be a UUID such as 69a6de7a-1234-47e3-e053-5b8c7c11a4d1 (shown above the keys table).';
+  }
+  // People sometimes paste the file name (AuthKey_2X9R4HXF34.p8) as the Key ID; the server accepts that too.
+  const keyId = value('asc_key_id').replace(/^AuthKey_/i, '').replace(/\.p8$/i, '');
+  if (!/^[A-Z0-9]{10}$/i.test(keyId)) return 'The Key ID must be 10 letters and digits, such as 2X9R4HXF34.';
+  try {
+    const key = createPrivateKey(rebuildAppStoreKey(value('asc_private_key')));
+    if (key.asymmetricKeyType !== 'ec' || key.asymmetricKeyDetails?.namedCurve !== 'prime256v1') {
+      return 'The Private Key is not an App Store Connect API key (the AuthKey_XXXXXXXXXX.p8 file).';
+    }
+  } catch {
+    return 'The Private Key could not be read. Paste the whole contents of the AuthKey_XXXXXXXXXX.p8 file, including the BEGIN and END lines.';
+  }
+  const app = value('asc_default_app');
+  if (app && !/^(\d{1,15}|[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+)$/.test(app)) {
+    return "The Default App must be the app's Apple ID (digits) or its bundle ID, e.g. com.example.app.";
+  }
+  const vendor = value('asc_vendor_number');
+  if (vendor && !/^\d{5,12}$/.test(vendor)) return 'The Vendor Number must be 5 to 12 digits (Payments and Financial Reports, top left).';
   return undefined;
 }
 
@@ -575,6 +627,67 @@ export const CONNECTORS: Record<string, Connector> = {
     servers: ['google-play-console'],
     urlPath: 'googleplayconsole',
     validate: validateGooglePlayConsole,
+  },
+  'app-store-connect': {
+    label: 'App Store Connect',
+    fields: [
+      {
+        key: 'asc_issuer_id',
+        label: 'Issuer ID',
+        type: 'text',
+        required: true,
+        placeholder: '69a6de7a-1234-47e3-e053-5b8c7c11a4d1',
+        helpText:
+          'App Store Connect → Users and Access → Integrations → App Store Connect API → Team Keys: the Issuer ID above ' +
+          'the keys table. Guide: github.com/hithereiamaliff/mcp-appstoreconnect',
+      },
+      {
+        key: 'asc_key_id',
+        label: 'Key ID',
+        type: 'text',
+        required: true,
+        placeholder: '2X9R4HXF34',
+        helpText: 'The Key ID of a Team key (also in the file name AuthKey_<Key ID>.p8). Its role decides what the key can do.',
+      },
+      {
+        // One line is fine: the portal removes the .p8's line breaks and the MCP server rebuilds them.
+        key: 'asc_private_key',
+        label: 'Private Key (.p8)',
+        type: 'password',
+        required: true,
+        placeholder: '-----BEGIN PRIVATE KEY-----...-----END PRIVATE KEY-----',
+        helpText: 'Open AuthKey_XXXXXXXXXX.p8 in a text editor and paste all of it, including the BEGIN and END lines.',
+      },
+      {
+        key: 'asc_default_app',
+        label: 'Default App',
+        type: 'text',
+        required: false,
+        placeholder: '1234567890 or com.example.app',
+        helpText: "Optional. The app's Apple ID or bundle ID, used when a request names no app.",
+      },
+      {
+        key: 'asc_vendor_number',
+        label: 'Vendor Number',
+        type: 'text',
+        required: false,
+        placeholder: '85012345',
+        helpText: 'Optional. For sales and finance reports: Payments and Financial Reports, top left.',
+      },
+      {
+        key: 'asc_allow_writes',
+        label: 'Allow Write Tools',
+        type: 'text',
+        required: false,
+        placeholder: 'no',
+        helpText:
+          'Type "yes" to enable tools that change App Store Connect: versions, store text, prices, TestFlight, review ' +
+          'replies, submissions. Submitting, releasing, public replies and deletions still ask for confirmation.',
+      },
+    ],
+    servers: ['app-store-connect'],
+    urlPath: 'appstoreconnect',
+    validate: validateAppStoreConnect,
   },
 };
 
