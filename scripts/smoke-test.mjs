@@ -139,6 +139,33 @@ async function run() {
     ['gsc_service_account_json', 'gsc_oauth_client_id', 'gsc_oauth_client_secret', 'gsc_oauth_refresh_token', 'gsc_default_site', 'gsc_allow_writes'],
   );
 
+  // Google Play Console connector: a service account key only, plus optional settings
+  // checked with the MCP server's own rules (package name, numeric developer account ID).
+  const play = (credentials) => validateCredentials('google-play-console', credentials);
+  assert.equal(play({ play_service_account_json: serviceAccount }).valid, true);
+  assert.equal(play({ play_service_account_json: Buffer.from(serviceAccount).toString('base64') }).valid, true, 'base64 is accepted too');
+  assert.equal(
+    play({ play_service_account_json: serviceAccount, play_default_package: 'com.example.app', play_developer_id: '1234567890123456789', play_allow_writes: 'yes' }).valid,
+    true,
+  );
+  assert.match(play({}).error, /Missing required field: Service Account JSON Key/);
+  assert.match(play({ play_service_account_json: '{not json' }).error, /not valid JSON/);
+  assert.match(
+    play({ play_service_account_json: JSON.stringify({ type: 'authorized_user', client_id: 'c', client_secret: 's', refresh_token: 'r' }) }).error,
+    /must be a service account key/,
+  );
+  assert.match(play({ play_service_account_json: '{"type": "service_account"}' }).error, /missing client_email or private_key/);
+  assert.match(play({ play_service_account_json: serviceAccount, play_default_package: 'example' }).error, /Android package name/);
+  assert.match(play({ play_service_account_json: serviceAccount, play_developer_id: 'acme' }).error, /Developer Account ID/);
+  assert.equal(isServerAllowed('google-play-console', 'google-play-console'), true);
+  assert.equal(isServerAllowed('google-play-console', 'google-search-console'), false);
+  assert.equal(CONNECTORS['google-play-console'].urlPath, 'googleplayconsole');
+  assert.equal(connectorList.body.connectors['google-play-console'].validate, undefined);
+  assert.deepEqual(
+    connectorList.body.connectors['google-play-console'].fields.map((field) => field.key),
+    ['play_service_account_json', 'play_default_package', 'play_developer_id', 'play_allow_writes'],
+  );
+
   const registerPage = await request('/register', { redirect: 'manual' });
   assert.equal(registerPage.status, 302);
   assert.equal(registerPage.headers.get('location'), 'https://mcpkeys.techmavie.digital');

@@ -48,6 +48,36 @@ function validateGoogleSearchConsole(credentials: Record<string, unknown>): stri
   return undefined;
 }
 
+// Google Play Console: a service account key (invited in Play Console → Users and
+// permissions), plus optional settings checked with the same rules the MCP server uses.
+function validateGooglePlayConsole(credentials: Record<string, unknown>): string | undefined {
+  const value = (key: string) => (typeof credentials[key] === 'string' ? (credentials[key] as string) : '');
+  const json = value('play_service_account_json');
+  if (!json) return 'Enter the Service Account JSON Key.';
+  // The MCP server also accepts base64-encoded JSON (handy for env vars).
+  const text = json.startsWith('{') ? json : Buffer.from(json, 'base64').toString('utf8').trim();
+  let data: Record<string, unknown>;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    return 'The Service Account JSON Key is not valid JSON. Paste the whole contents of the .json key file.';
+  }
+  if (data?.type !== 'service_account') {
+    return 'The Service Account JSON Key must be a service account key file ("type": "service_account").';
+  }
+  if (!data.client_email || !data.private_key) return 'The Service Account JSON Key is missing client_email or private_key.';
+
+  const pkg = value('play_default_package');
+  if (pkg && !/^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$/.test(pkg)) {
+    return 'The Default App must be an Android package name, e.g. com.example.app.';
+  }
+  const developerId = value('play_developer_id');
+  if (developerId && !/^\d{5,25}$/.test(developerId)) {
+    return 'The Developer Account ID must be the number in your Play Console URL (play.google.com/console/developers/<number>).';
+  }
+  return undefined;
+}
+
 // Known service types and their credential schemas.
 // Add new connectors here — the registration form renders dynamically from this.
 export const CONNECTORS: Record<string, Connector> = {
@@ -497,6 +527,54 @@ export const CONNECTORS: Record<string, Connector> = {
     servers: ['google-search-console'],
     urlPath: 'googlesearchconsole',
     validate: validateGoogleSearchConsole,
+  },
+  'google-play-console': {
+    label: 'Google Play Console',
+    fields: [
+      {
+        // One line is fine here too: the private key inside the JSON keeps its \n escapes.
+        key: 'play_service_account_json',
+        label: 'Service Account JSON Key',
+        type: 'password',
+        required: true,
+        placeholder: '{"type": "service_account", ...}',
+        helpText:
+          'Paste the whole .json key file of a Google Cloud service account, then invite its client_email in Play Console → ' +
+          'Users and permissions with the permissions you need. Enable the Google Play Android Developer API and the Google ' +
+          'Play Developer Reporting API in its Cloud project. Guide: github.com/hithereiamaliff/mcp-googleplayconsole',
+      },
+      {
+        key: 'play_default_package',
+        label: 'Default App (package name)',
+        type: 'text',
+        required: false,
+        placeholder: 'com.example.app',
+        helpText: 'Optional. Used when a request names no app.',
+      },
+      {
+        key: 'play_developer_id',
+        label: 'Developer Account ID',
+        type: 'text',
+        required: false,
+        placeholder: '1234567890123456789',
+        helpText:
+          'Optional. The number in your Play Console URL (play.google.com/console/developers/<number>). Used by the user ' +
+          'and permission tools, which need a service account with the Admin permission.',
+      },
+      {
+        key: 'play_allow_writes',
+        label: 'Allow Write Tools',
+        type: 'text',
+        required: false,
+        placeholder: 'no',
+        helpText:
+          'Type "yes" to enable tools that change Play Console: releases and rollouts (production changes stay a dry run ' +
+          'until confirmed), listings, review replies, subscriptions and products, refunds and purchases, users.',
+      },
+    ],
+    servers: ['google-play-console'],
+    urlPath: 'googleplayconsole',
+    validate: validateGooglePlayConsole,
   },
 };
 
