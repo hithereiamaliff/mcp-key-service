@@ -50,24 +50,36 @@ function validateGoogleSearchConsole(credentials: Record<string, unknown>): stri
   return undefined;
 }
 
-// Google Play Console: a service account key (invited in Play Console → Users and
-// permissions), plus optional settings checked with the same rules the MCP server uses.
+// Google Play Console: a service account key (invited in Play Console → Users and permissions)
+// or all three OAuth values (your own Google account), plus optional settings checked with the
+// same rules the MCP server uses.
 function validateGooglePlayConsole(credentials: Record<string, unknown>): string | undefined {
   const value = (key: string) => (typeof credentials[key] === 'string' ? (credentials[key] as string) : '');
   const json = value('play_service_account_json');
-  if (!json) return 'Enter the Service Account JSON Key.';
-  // The MCP server also accepts base64-encoded JSON (handy for env vars).
-  const text = json.startsWith('{') ? json : Buffer.from(json, 'base64').toString('utf8').trim();
-  let data: Record<string, unknown>;
-  try {
-    data = JSON.parse(text);
-  } catch {
-    return 'The Service Account JSON Key is not valid JSON. Paste the whole contents of the .json key file.';
+  const oauth = ['play_oauth_client_id', 'play_oauth_client_secret', 'play_oauth_refresh_token'].filter((key) => value(key));
+
+  if (!json && oauth.length === 0) {
+    return 'Enter a Service Account JSON Key, or the OAuth Client ID, Client Secret and Refresh Token.';
   }
-  if (data?.type !== 'service_account') {
-    return 'The Service Account JSON Key must be a service account key file ("type": "service_account").';
+  if (!json && oauth.length < 3) {
+    return 'OAuth sign-in needs all three: Client ID, Client Secret and Refresh Token.';
   }
-  if (!data.client_email || !data.private_key) return 'The Service Account JSON Key is missing client_email or private_key.';
+  if (json) {
+    // The MCP server also accepts base64-encoded JSON (handy for env vars).
+    const text = json.startsWith('{') ? json : Buffer.from(json, 'base64').toString('utf8').trim();
+    let data: Record<string, unknown>;
+    try {
+      data = JSON.parse(text);
+    } catch {
+      return 'The Service Account JSON Key is not valid JSON. Paste the whole contents of the .json key file.';
+    }
+    if (data?.type === 'service_account') {
+      if (!data.client_email || !data.private_key) return 'The Service Account JSON Key is missing client_email or private_key.';
+    } else if (data?.type !== 'authorized_user') {
+      // The MCP server also reads a gcloud "authorized_user" file (an OAuth client plus refresh token).
+      return 'The Service Account JSON Key must be a service account key file ("type": "service_account").';
+    }
+  }
 
   const pkg = value('play_default_package');
   if (pkg && !/^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$/.test(pkg)) {
@@ -588,12 +600,40 @@ export const CONNECTORS: Record<string, Connector> = {
         key: 'play_service_account_json',
         label: 'Service Account JSON Key',
         type: 'password',
-        required: true,
+        required: false,
         placeholder: '{"type": "service_account", ...}',
         helpText:
-          'Paste the whole .json key file of a Google Cloud service account, then invite its client_email in Play Console → ' +
-          'Users and permissions with the permissions you need. Enable the Google Play Android Developer API and the Google ' +
-          'Play Developer Reporting API in its Cloud project. Guide: github.com/hithereiamaliff/mcp-googleplayconsole',
+          'Option A: paste the whole .json key file of a Google Cloud service account, then invite its client_email in Play ' +
+          'Console → Users and permissions with the permissions you need. Leave the OAuth fields empty. Either way, enable the ' +
+          'Google Play Android Developer API and the Google Play Developer Reporting API in the Cloud project. ' +
+          'Guide: github.com/hithereiamaliff/mcp-googleplayconsole',
+      },
+      {
+        key: 'play_oauth_client_id',
+        label: 'OAuth Client ID (option B)',
+        type: 'text',
+        required: false,
+        placeholder: '1234567890-abc.apps.googleusercontent.com',
+        helpText:
+          'Option B: sign in as your own Google account (a Play Console user with the permissions you need) with an OAuth ' +
+          'client from your Google Cloud project, plus the secret and refresh token below. The server can then do what that ' +
+          'account can do in Play Console.',
+      },
+      {
+        key: 'play_oauth_client_secret',
+        label: 'OAuth Client Secret (option B)',
+        type: 'password',
+        required: false,
+      },
+      {
+        key: 'play_oauth_refresh_token',
+        label: 'OAuth Refresh Token (option B)',
+        type: 'password',
+        required: false,
+        helpText:
+          'Created with both scopes: https://www.googleapis.com/auth/androidpublisher and ' +
+          'https://www.googleapis.com/auth/playdeveloperreporting. Publish the OAuth app first: refresh tokens of apps left ' +
+          'in "Testing" expire after 7 days.',
       },
       {
         key: 'play_default_package',
@@ -611,7 +651,7 @@ export const CONNECTORS: Record<string, Connector> = {
         placeholder: '1234567890123456789',
         helpText:
           'Optional. The number in your Play Console URL (play.google.com/console/developers/<number>). Used by the user ' +
-          'and permission tools, which need a service account with the Admin permission.',
+          'and permission tools, which need the Admin permission.',
       },
       {
         key: 'play_allow_writes',
