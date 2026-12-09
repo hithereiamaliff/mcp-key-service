@@ -12,6 +12,40 @@ export interface Connector {
   fields: ConnectorField[];
   servers: string[]; // which MCP server IDs can resolve these credentials
   urlPath?: string;  // nginx path segment (defaults to servers[0] if omitted)
+  // Optional extra check run after the per-field checks, for rules that span
+  // fields (e.g. "either this field or those three"). Returns an error message,
+  // or undefined when the credentials are fine. Never sent to the portal.
+  validate?: (credentials: Record<string, unknown>) => string | undefined;
+}
+
+// Google Search Console: a service account key, or all three OAuth values.
+function validateGoogleSearchConsole(credentials: Record<string, unknown>): string | undefined {
+  const value = (key: string) => (typeof credentials[key] === 'string' ? (credentials[key] as string) : '');
+  const json = value('gsc_service_account_json');
+  const oauth = ['gsc_oauth_client_id', 'gsc_oauth_client_secret', 'gsc_oauth_refresh_token'].filter((key) => value(key));
+
+  if (!json && oauth.length === 0) {
+    return 'Enter a Service Account JSON Key, or the OAuth Client ID, Client Secret and Refresh Token.';
+  }
+  if (!json && oauth.length < 3) {
+    return 'OAuth sign-in needs all three: Client ID, Client Secret and Refresh Token.';
+  }
+  if (json) {
+    // The MCP server also accepts base64-encoded JSON (handy for env vars).
+    const text = json.startsWith('{') ? json : Buffer.from(json, 'base64').toString('utf8').trim();
+    let data: Record<string, unknown>;
+    try {
+      data = JSON.parse(text);
+    } catch {
+      return 'The Service Account JSON Key is not valid JSON. Paste the whole contents of the .json key file.';
+    }
+    if (data?.type === 'service_account') {
+      if (!data.client_email || !data.private_key) return 'The Service Account JSON Key is missing client_email or private_key.';
+    } else if (data?.type !== 'authorized_user') {
+      return 'The Service Account JSON Key must be a service account key file ("type": "service_account").';
+    }
+  }
+  return undefined;
 }
 
 // Known service types and their credential schemas.
@@ -404,6 +438,66 @@ export const CONNECTORS: Record<string, Connector> = {
     ],
     servers: ['calcom'],
   },
+  'google-search-console': {
+    label: 'Google Search Console',
+    fields: [
+      {
+        // A one-line field is fine: the line breaks of a pasted JSON file are only
+        // whitespace between values (the private key keeps its \n escapes).
+        key: 'gsc_service_account_json',
+        label: 'Service Account JSON Key',
+        type: 'password',
+        required: false,
+        placeholder: '{"type": "service_account", ...}',
+        helpText:
+          'Option A (recommended): paste the whole .json key file of a Google Cloud service account, then add its ' +
+          'client_email as a user on each Search Console property (Settings → Users and permissions; "Restricted" is ' +
+          'enough to read). Leave the OAuth fields empty. Guide: github.com/hithereiamaliff/mcp-googlesearchconsole',
+      },
+      {
+        key: 'gsc_oauth_client_id',
+        label: 'OAuth Client ID (option B)',
+        type: 'text',
+        required: false,
+        placeholder: '1234567890-abc.apps.googleusercontent.com',
+        helpText: 'Option B: sign in as your own Google account with an OAuth client from your Google Cloud project, plus the secret and refresh token below.',
+      },
+      {
+        key: 'gsc_oauth_client_secret',
+        label: 'OAuth Client Secret (option B)',
+        type: 'password',
+        required: false,
+      },
+      {
+        key: 'gsc_oauth_refresh_token',
+        label: 'OAuth Refresh Token (option B)',
+        type: 'password',
+        required: false,
+        helpText:
+          'Created with the webmasters.readonly scope (or webmasters to make changes). Publish the OAuth app first: ' +
+          'refresh tokens of apps left in "Testing" expire after 7 days.',
+      },
+      {
+        key: 'gsc_default_site',
+        label: 'Default Property',
+        type: 'text',
+        required: false,
+        placeholder: 'sc-domain:example.com',
+        helpText: 'Optional. Used when a request names no property, e.g. sc-domain:example.com or https://www.example.com/.',
+      },
+      {
+        key: 'gsc_allow_writes',
+        label: 'Allow Write Tools',
+        type: 'text',
+        required: false,
+        placeholder: 'no',
+        helpText: 'Type "yes" to enable tools that change Search Console (submit or remove sitemaps, add or remove properties).',
+      },
+    ],
+    servers: ['google-search-console'],
+    urlPath: 'googlesearchconsole',
+    validate: validateGoogleSearchConsole,
+  },
 };
 
 // Validate credentials against a connector's field schema
@@ -442,6 +536,11 @@ export function validateCredentials(
         return { valid: false, error: `Field ${field.label} must start with https:// (or http://)` };
       }
     }
+  }
+
+  const crossFieldError = connector.validate?.(normalized);
+  if (crossFieldError) {
+    return { valid: false, error: crossFieldError };
   }
 
   return { valid: true, credentials: normalized };

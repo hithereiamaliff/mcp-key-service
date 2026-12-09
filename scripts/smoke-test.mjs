@@ -119,6 +119,26 @@ async function run() {
   assert.deepEqual(connectorList.body.connectors.calcom.servers, ['calcom']);
   assert.deepEqual(connectorList.body.connectors.calcom.fields.map((field) => field.key), ['calcom_api_url', 'calcom_api_key', 'calcom_access']);
 
+  // Google Search Console connector: a service account key OR all three OAuth values,
+  // checked by its cross-field validate hook (which must never reach the portal).
+  const gsc = (credentials) => validateCredentials('google-search-console', credentials);
+  const serviceAccount = JSON.stringify({ type: 'service_account', client_email: 'bot@p.iam.gserviceaccount.com', private_key: '-----BEGIN PRIVATE KEY-----\\nX\\n-----END PRIVATE KEY-----\\n' });
+  assert.equal(gsc({ gsc_service_account_json: serviceAccount }).valid, true);
+  assert.equal(gsc({ gsc_service_account_json: Buffer.from(serviceAccount).toString('base64') }).valid, true, 'base64 is accepted too');
+  assert.equal(gsc({ gsc_oauth_client_id: 'cid', gsc_oauth_client_secret: 'cs', gsc_oauth_refresh_token: 'rt', gsc_allow_writes: 'yes' }).valid, true);
+  assert.match(gsc({}).error, /Service Account JSON Key, or the OAuth/);
+  assert.match(gsc({ gsc_oauth_client_id: 'cid', gsc_oauth_refresh_token: 'rt' }).error, /needs all three/);
+  assert.match(gsc({ gsc_service_account_json: '{not json' }).error, /not valid JSON/);
+  assert.match(gsc({ gsc_service_account_json: '{"installed": {}}' }).error, /must be a service account key/);
+  assert.match(gsc({ gsc_service_account_json: '{"type": "service_account"}' }).error, /missing client_email or private_key/);
+  assert.equal(isServerAllowed('google-search-console', 'google-search-console'), true);
+  assert.equal(CONNECTORS['google-search-console'].urlPath, 'googlesearchconsole');
+  assert.equal(connectorList.body.connectors['google-search-console'].validate, undefined);
+  assert.deepEqual(
+    connectorList.body.connectors['google-search-console'].fields.map((field) => field.key),
+    ['gsc_service_account_json', 'gsc_oauth_client_id', 'gsc_oauth_client_secret', 'gsc_oauth_refresh_token', 'gsc_default_site', 'gsc_allow_writes'],
+  );
+
   const registerPage = await request('/register', { redirect: 'manual' });
   assert.equal(registerPage.status, 302);
   assert.equal(registerPage.headers.get('location'), 'https://mcpkeys.techmavie.digital');
