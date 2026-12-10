@@ -89,6 +89,17 @@ function validateGooglePlayConsole(credentials: Record<string, unknown>): string
   if (developerId && !/^\d{5,25}$/.test(developerId)) {
     return 'The Developer Account ID must be the number in your Play Console URL (play.google.com/console/developers/<number>).';
   }
+  // Same rule as the MCP server (reportsBucketName in src/google/reports.ts): only Play's own bulk-reports buckets.
+  const bucket = value('play_reports_bucket').trim();
+  if (bucket) {
+    const name = bucket.replace(/^gs:\/\//i, '').split('/')[0].toLowerCase();
+    if (!/^pubsite_prod_[a-z0-9_]{1,49}$/.test(name)) {
+      return (
+        'The Reports Bucket must be the bucket of your Play bulk reports, gs://pubsite_prod_... (Play Console → Download ' +
+        'reports → Statistics → Copy Cloud Storage URI).'
+      );
+    }
+  }
   return undefined;
 }
 
@@ -632,8 +643,8 @@ export const CONNECTORS: Record<string, Connector> = {
         required: false,
         helpText:
           'Created with both scopes: https://www.googleapis.com/auth/androidpublisher and ' +
-          'https://www.googleapis.com/auth/playdeveloperreporting. Publish the OAuth app first: refresh tokens of apps left ' +
-          'in "Testing" expire after 7 days.',
+          'https://www.googleapis.com/auth/playdeveloperreporting (add https://www.googleapis.com/auth/devstorage.read_only ' +
+          'for the statistics tools). Publish the OAuth app first: refresh tokens of apps left in "Testing" expire after 7 days.',
       },
       {
         key: 'play_default_package',
@@ -652,6 +663,17 @@ export const CONNECTORS: Record<string, Connector> = {
         helpText:
           'Optional. The number in your Play Console URL (play.google.com/console/developers/<number>). Used by the user ' +
           'and permission tools, which need the Admin permission.',
+      },
+      {
+        key: 'play_reports_bucket',
+        label: 'Reports Bucket (statistics)',
+        type: 'text',
+        required: false,
+        placeholder: 'gs://pubsite_prod_rev_01234567890123456789',
+        helpText:
+          'Optional. For the install, store listing and rating statistics: Play Console → Download reports → Statistics → ' +
+          'Copy Cloud Storage URI. The account needs the account-level permission "View app information and download bulk ' +
+          'reports".',
       },
       {
         key: 'play_allow_writes',

@@ -65,7 +65,7 @@ Both run as Docker containers and communicate over an internal Docker network. T
 | `forgejo` | Forgejo (self-hosted or Codeberg) | Instance URL, Access Token |
 | `calcom` | Cal.com / Cal.diy | API Key (API URL, Access Level optional: `read`, `bookings` or `full`) |
 | `google-search-console` | Google Search Console | Service Account JSON Key, or OAuth Client ID + Client Secret + Refresh Token (Default Property, Allow Write Tools optional) |
-| `google-play-console` | Google Play Console | Service Account JSON Key (Default App, Developer Account ID, Allow Write Tools optional) |
+| `google-play-console` | Google Play Console | Service Account JSON Key, or OAuth Client ID, Client Secret and Refresh Token (Default App, Developer Account ID, Reports Bucket, Allow Write Tools optional) |
 | `app-store-connect` | App Store Connect | Issuer ID, Key ID, Private Key (.p8) (Default App, Vendor Number, Allow Write Tools optional) |
 
 Connector definitions live in `src/connectors.ts`. The portal renders credential forms dynamically from these schemas.

@@ -141,7 +141,7 @@ async function run() {
 
   // Google Play Console connector: a service account key OR all three OAuth values (like
   // Search Console), plus optional settings checked with the MCP server's own rules
-  // (package name, numeric developer account ID).
+  // (package name, numeric developer account ID, Play bulk-reports bucket).
   const play = (credentials) => validateCredentials('google-play-console', credentials);
   const playOAuth = { play_oauth_client_id: 'cid', play_oauth_client_secret: 'cs', play_oauth_refresh_token: 'rt' };
   assert.equal(play({ play_service_account_json: serviceAccount }).valid, true);
@@ -151,6 +151,9 @@ async function run() {
     true,
   );
   assert.equal(play({ ...playOAuth, play_default_package: 'com.example.app', play_allow_writes: 'yes' }).valid, true, 'OAuth instead of a key');
+  for (const bucket of ['gs://pubsite_prod_rev_01234567890123456789', 'pubsite_prod_0123456789', 'GS://PUBSITE_PROD_REV_0123/stats/installs/']) {
+    assert.equal(play({ play_service_account_json: serviceAccount, play_reports_bucket: bucket }).valid, true, bucket);
+  }
   assert.equal(
     play({ play_service_account_json: JSON.stringify({ type: 'authorized_user', client_id: 'c', client_secret: 's', refresh_token: 'r' }) }).valid,
     true,
@@ -164,6 +167,9 @@ async function run() {
   assert.match(play({ play_service_account_json: serviceAccount, play_default_package: 'example' }).error, /Android package name/);
   assert.match(play({ ...playOAuth, play_default_package: 'example' }).error, /Android package name/, 'settings are checked with OAuth too');
   assert.match(play({ play_service_account_json: serviceAccount, play_developer_id: 'acme' }).error, /Developer Account ID/);
+  for (const bucket of ['gs://my-company-backups', 'pubsite_prod_', 'https://storage.googleapis.com/pubsite_prod_1']) {
+    assert.match(play({ play_service_account_json: serviceAccount, play_reports_bucket: bucket }).error, /Reports Bucket/, bucket);
+  }
   assert.equal(isServerAllowed('google-play-console', 'google-play-console'), true);
   assert.equal(isServerAllowed('google-play-console', 'google-search-console'), false);
   assert.equal(CONNECTORS['google-play-console'].urlPath, 'googleplayconsole');
@@ -177,6 +183,7 @@ async function run() {
       'play_oauth_refresh_token',
       'play_default_package',
       'play_developer_id',
+      'play_reports_bucket',
       'play_allow_writes',
     ],
   );
