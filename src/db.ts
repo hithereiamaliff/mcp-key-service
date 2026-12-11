@@ -533,6 +533,19 @@ export class KeyDB {
     return row;
   }
 
+  // Delete everything stored for a user: keys (with their encrypted credentials and key copies),
+  // passkeys, pending challenges and the user row. Audit entries name no user and stay.
+  deleteUserData(userId: string): { keys: number; passkeys: number } {
+    const run = this.db.transaction(() => {
+      const keys = this.db.prepare('DELETE FROM keys WHERE user_id = ?').run(userId).changes;
+      const passkeys = this.db.prepare('DELETE FROM passkeys WHERE user_id = ?').run(userId).changes;
+      this.db.prepare('DELETE FROM webauthn_challenges WHERE user_id = ?').run(userId);
+      this.db.prepare('DELETE FROM users WHERE firebase_uid = ?').run(userId);
+      return { keys, passkeys };
+    });
+    return run();
+  }
+
   // ─── Audit ──────────────────────────────────────────────────
 
   logEvent(event: string, keyPrefix: string | null, serverId: string | null, ip: string | null): void {

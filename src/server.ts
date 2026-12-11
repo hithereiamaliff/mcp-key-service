@@ -7,7 +7,8 @@ import { applyCredentialUpdate, CONNECTORS, describeSavedFields, validateCredent
 import { RateLimiter } from './rate-limiter.js';
 import { extractApiKey, isRecentSignIn, mcpUrl, RECENT_SIGN_IN_SECONDS } from './mcp-url.js';
 import { userAuth, requireActiveSubscription, requireKeyOwnership, requireVerifiedEmail, needsEmailVerification } from './auth-middleware.js';
-import { createCustomToken, createPasskeyUser, emailInUse, isFirebaseConfigured, linkedProviderCount, setUnverifiedEmail } from './firebase-admin.js';
+import { createCustomToken, createPasskeyUser, deleteFirebaseUser, emailInUse, isFirebaseConfigured, linkedProviderCount, setUnverifiedEmail } from './firebase-admin.js';
+import { accountDeletion } from './account.js';
 import {
   addOptions,
   canRemovePasskey,
@@ -35,6 +36,7 @@ const passkeySignupLimiter = new RateLimiter(20, 60 * 60 * 1000); // 20/hour per
 const passkeyLoginLimiter = new RateLimiter(60, 60 * 60 * 1000);  // 60/hour per visitor (options + verify)
 const passkeyAddLimiter = new RateLimiter(20, 60 * 60 * 1000);    // 20/hour per user
 const emailChangeLimiter = new RateLimiter(10, 60 * 60 * 1000);   // 10/hour per user
+const deleteAccountLimiter = new RateLimiter(5, 60 * 60 * 1000);   // 5/hour per user
 
 // --- Middleware ---
 app.set('trust proxy', config.trustProxy);
@@ -611,6 +613,45 @@ app.post('/api/user/email', userAuth, limitPerUser(emailChangeLimiter), passkeyR
   await setUnverifiedEmail(uid, email);
   db.logEvent('email-change', null, null, req.ip || null);
   res.json({ message: 'Email updated. Check that inbox for the new verification link.' });
+}));
+
+// ─── Deleting an account ─────────────────────────────────────
+
+// Whether the signed-in account can be deleted now (shown before anyone types DELETE).
+app.get('/api/user/account', userAuth, (req, res) => {
+  const user = db.getUser(req.user!.uid);
+  res.json({
+    deletion: accountDeletion(user),
+    subscription_status: user?.subscription_status ?? 'none',
+    current_period_end: user?.current_period_end ?? null,
+  });
+});
+
+// Delete the signed-in account and everything stored for it: its Firebase sign-in, keys (every MCP URL
+// stops working), saved credentials, passkeys. Needs confirm: "DELETE" and a sign-in from the last two
+// minutes; refused while a subscription is running (a cancelled one counts once it has ended) and for
+// admins. Stripe keeps its own billing records.
+app.delete('/api/user/account', userAuth, limitPerUser(deleteAccountLimiter), passkeyRoute(async (req, res) => {
+  if (req.body?.confirm !== 'DELETE') {
+    res.status(400).json({ error: 'Type DELETE to confirm.' });
+    return;
+  }
+  if (!isRecentSignIn(req.user!.authTime)) {
+    res.status(401).json({ error: 'Sign in again to delete your account.', code: 'RECENT_SIGN_IN_REQUIRED' });
+    return;
+  }
+  const uid = req.user!.uid;
+  const decision = accountDeletion(db.getUser(uid));
+  if (!decision.allowed) {
+    res.status(409).json({ error: decision.reason, code: decision.code, until: decision.until ?? null });
+    return;
+  }
+  const passkeyIds = db.listPasskeysByUser(uid).map(p => p.credential_id);
+  // The sign-in goes first: if that fails, nothing is deleted and the user can try again.
+  await deleteFirebaseUser(uid);
+  const removed = db.deleteUserData(uid);
+  db.logEvent('account-delete', null, null, req.ip || null);
+  res.json({ message: 'Account deleted.', removed, passkey_ids: passkeyIds });
 }));
 
 // A signed-in user's passkeys: list, add, remove (never the last way to sign in).

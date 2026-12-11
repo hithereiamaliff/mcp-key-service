@@ -131,6 +131,23 @@ export async function addPasskey(): Promise<PasskeyInfo> {
   return data.passkey;
 }
 
+// Ask the browser's password manager to stop offering passkeys this site no longer knows (the WebAuthn
+// Signal API, where supported). Best effort: elsewhere the user removes them in their password manager.
+export async function forgetPasskeysOnDevice(ids: string[]): Promise<void> {
+  if (typeof window === 'undefined' || !('PublicKeyCredential' in window)) return;
+  const signal = (PublicKeyCredential as unknown as {
+    signalUnknownCredential?: (options: { rpId: string; credentialId: string }) => Promise<void>;
+  }).signalUnknownCredential;
+  if (typeof signal !== 'function') return;
+  for (const credentialId of ids) {
+    try {
+      await signal.call(PublicKeyCredential, { rpId: window.location.hostname, credentialId });
+    } catch {
+      // Not supported or refused: nothing more to do.
+    }
+  }
+}
+
 export async function removePasskey(id: string): Promise<void> {
   await call(`/api/user/passkeys/${encodeURIComponent(id)}`, 'DELETE', undefined, await getIdToken());
 }

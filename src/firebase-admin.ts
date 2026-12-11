@@ -66,6 +66,16 @@ export async function linkedProviderCount(uid: string): Promise<number> {
   return user.providerData.length;
 }
 
+// Delete a Firebase account (already gone counts as done).
+export async function deleteFirebaseUser(uid: string): Promise<void> {
+  ensureInitialized();
+  try {
+    await getAuth().deleteUser(uid);
+  } catch (err) {
+    if ((err as { code?: string }).code !== 'auth/user-not-found') throw err;
+  }
+}
+
 export async function verifyIdToken(idToken: string): Promise<DecodedIdToken | null> {
   if (!isFirebaseConfigured()) return null;
 

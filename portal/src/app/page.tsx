@@ -25,10 +25,12 @@ export default function LandingPage() {
   const [showPasskeySignup, setShowPasskeySignup] = useState(false);
   const [passkeyDisplayName, setPasskeyDisplayName] = useState('');
   const [passkeyEmail, setPasskeyEmail] = useState('');
+  const [accountDeleted, setAccountDeleted] = useState(false);
   const router = useRouter();
 
   useEffect(() => {
     setPasskeySupported(browserSupportsWebAuthn());
+    setAccountDeleted(new URLSearchParams(window.location.search).get('deleted') === '1');
   }, []);
   const firebaseConfigured = isFirebaseClientConfigured();
   const previewAvailable = process.env.NODE_ENV === 'development' && !firebaseConfigured;
@@ -140,6 +142,16 @@ export default function LandingPage() {
             supported MCP server set without exposing raw API credentials in your client config.
           </p>
         </div>
+
+        {accountDeleted && (
+          <div className="mb-6 rounded-lg border p-4 text-sm bg-[var(--card)]" style={{ borderColor: 'var(--success)' }}>
+            <p className="font-medium mb-1" style={{ color: 'var(--success)' }}>Your account was deleted.</p>
+            <p className="text-[var(--text-secondary)]">
+              If your device still offers a passkey for this site, you can remove it in your password manager
+              (iCloud Keychain, Google Password Manager...).
+            </p>
+          </div>
+        )}
 
         <div className="rounded-xl border border-[var(--border)] p-6 bg-[var(--card)] space-y-4 shadow-[0_20px_80px_rgba(15,23,42,0.2)]">
           <h2 className="font-semibold text-center">
