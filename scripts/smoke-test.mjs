@@ -313,6 +313,68 @@ async function run() {
     assert.equal(routeCheck.status, 503, `${method} ${suffix} needs a signed-in portal user`);
   }
 
+  // Passkeys (our own WebAuthn). The ceremonies themselves were checked with Chromium's virtual
+  // authenticator; here: the stored rows, one-time challenges, and who may call the routes.
+  const passkeyModule = await import('../dist/passkeys.js');
+  assert.match(passkeyModule.newPasskeyUid(), /^pk_[0-9a-f]{32}$/);
+  assert.equal(passkeyModule.passkeyName('  My   iPhone '), 'My iPhone');
+  assert.match(passkeyModule.passkeyName(''), /^Passkey added \d{4}-\d{2}-\d{2}$/);
+  assert.equal(passkeyModule.canRemovePasskey(0, 0), false, 'never the last way to sign in');
+  assert.equal(passkeyModule.canRemovePasskey(1, 0), true);
+  assert.equal(passkeyModule.canRemovePasskey(0, 1), true, 'Google or GitHub is still linked');
+  const settings = { rpID: 'mcpkeys.techmavie.digital', rpName: 'MCP Key Service', origins: ['https://mcpkeys.techmavie.digital'] };
+  const pkDir = path.join(rootDir, '.tmp-smoke-passkeys');
+  await fs.rm(pkDir, { recursive: true, force: true });
+  const pkDb = new KeyDB(pkDir);
+  try {
+    const signup = await passkeyModule.signupOptions(pkDb, settings, 'Aliff');
+    assert.equal(signup.options.rp.id, 'mcpkeys.techmavie.digital');
+    assert.equal(signup.options.user.name, 'Aliff');
+    assert.equal(signup.options.authenticatorSelection.residentKey, 'required');
+    assert.equal(signup.options.authenticatorSelection.userVerification, 'required');
+    assert.ok(pkDb.takeChallenge(signup.challenge_id, 'login') === undefined, 'a challenge only serves its own step');
+    const login = await passkeyModule.loginOptions(pkDb, settings);
+    assert.equal(pkDb.takeChallenge(login.challenge_id, 'login').challenge, login.options.challenge);
+    assert.equal(pkDb.takeChallenge(login.challenge_id, 'login'), undefined, 'a challenge is used once');
+    pkDb.saveChallenge({ id: 'old', challenge: 'c', purpose: 'login', user_id: null, display_name: null, expires_at: Date.now() - 1 });
+    assert.equal(pkDb.takeChallenge('old', 'login'), undefined, 'an expired challenge is refused');
+    await assert.rejects(passkeyModule.verifyLogin(pkDb, settings, 'unknown', { id: 'x' }), /expired or was already used/);
+    pkDb.savePasskey({ credential_id: 'cred-1', user_id: 'pk_owner', public_key: 'AQID', counter: 0, transports: '["internal"]', device_type: 'multiDevice', backed_up: 1, name: 'iPhone', created_at: new Date().toISOString() });
+    assert.deepEqual(passkeyModule.describePasskey(pkDb.getPasskey('cred-1')), { id: 'cred-1', name: 'iPhone', created_at: pkDb.getPasskey('cred-1').created_at, last_used: null, synced: true });
+    const unknown = await passkeyModule.loginOptions(pkDb, settings);
+    await assert.rejects(passkeyModule.verifyLogin(pkDb, settings, unknown.challenge_id, { id: 'not-registered' }), /isn't registered here/);
+    const other = await passkeyModule.loginOptions(pkDb, settings);
+    await assert.rejects(passkeyModule.verifyLogin(pkDb, settings, other.challenge_id, { id: 'cred-1' }, 'pk_someone_else'), /belongs to another account/);
+    const add = await passkeyModule.addOptions(pkDb, settings, 'pk_owner', 'Aliff');
+    assert.deepEqual(add.options.excludeCredentials.map((c) => c.id), ['cred-1'], 'a device that has one is not asked again');
+    await assert.rejects(passkeyModule.verifyAdd(pkDb, settings, 'pk_intruder', add.challenge_id, {}, 'x'), /expired or was already used/, "another user can't finish someone's request");
+    assert.equal(pkDb.deletePasskey('cred-1', 'pk_intruder'), false);
+    assert.equal(pkDb.deletePasskey('cred-1', 'pk_owner'), true);
+  } finally {
+    pkDb.close();
+    await fs.rm(pkDir, { recursive: true, force: true });
+  }
+  // Sign-up and sign-in steps: the portal only (admin key), and only with Firebase configured.
+  assert.equal((await request('/api/passkeys/login/options', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })).status, 401);
+  assert.equal(
+    (await request('/api/passkeys/signup/options', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminApiKey}`, 'X-Client-IP': '203.0.113.9' }, body: '{}' })).status,
+    503,
+  );
+  for (const [method, route] of [['GET', '/api/user/passkeys'], ['POST', '/api/user/passkeys/options'], ['DELETE', '/api/user/passkeys/cred-1']]) {
+    assert.equal((await request(route, { method, headers: { 'Content-Type': 'application/json' }, ...(method === 'GET' ? {} : { body: '{}' }) })).status, 503, `${method} ${route}`);
+  }
+  // A passkey account has no email; the one given to Stripe at checkout is kept, and a sync without one keeps it.
+  const adminJson = { 'Content-Type': 'application/json', Authorization: `Bearer ${adminApiKey}` };
+  assert.equal((await request('/admin/users', { method: 'POST', headers: adminJson, body: JSON.stringify({ firebase_uid: 'pk_smoke', email: '' }) })).status, 200);
+  assert.equal((await request('/admin/users', { method: 'POST', headers: adminJson, body: JSON.stringify({ firebase_uid: 'pk_smoke2', email: 7 }) })).status, 400);
+  assert.equal(
+    (await request('/admin/users/pk_smoke/subscription', { method: 'PUT', headers: adminJson, body: JSON.stringify({ stripe_customer_id: 'cus_1', subscription_status: 'active', email: 'buyer@example.com' }) })).status,
+    200,
+  );
+  await request('/admin/users', { method: 'POST', headers: adminJson, body: JSON.stringify({ firebase_uid: 'pk_smoke', email: '' }) });
+  const usersAfter = await request('/admin/users', { headers: adminJson });
+  assert.equal(usersAfter.body.users.find((u) => u.firebase_uid === 'pk_smoke').email, 'buyer@example.com');
+
   // The edit routes need a signed-in portal user (Firebase), like the other /api/user routes.
   assert.equal((await request('/api/user/keys/usr_0123abcd...ef01/settings')).status, 503);
   assert.equal(

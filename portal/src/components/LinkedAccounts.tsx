@@ -1,6 +1,7 @@
 'use client';
 
 import type { User } from 'firebase/auth';
+import type { PasskeyInfo } from '@/lib/passkeys';
 
 interface Props {
   user: User;
@@ -9,13 +10,31 @@ interface Props {
   onLinkGoogle: () => void;
   onLinkGitHub: () => void;
   onUnlink: (providerId: string) => void;
+  passkeys: PasskeyInfo[];
+  passkeyBusy: boolean;
+  onAddPasskey: () => void;
+  onRemovePasskey: (id: string) => void;
 }
 
-export default function LinkedAccounts({ user, linkingProvider, linkError, onLinkGoogle, onLinkGitHub, onUnlink }: Props) {
+const day = (iso: string) => new Date(iso).toLocaleDateString();
+
+export default function LinkedAccounts({
+  user,
+  linkingProvider,
+  linkError,
+  onLinkGoogle,
+  onLinkGitHub,
+  onUnlink,
+  passkeys,
+  passkeyBusy,
+  onAddPasskey,
+  onRemovePasskey,
+}: Props) {
   const providerIds = user.providerData.map(p => p.providerId);
   const hasGoogle = providerIds.includes('google.com');
   const hasGitHub = providerIds.includes('github.com');
-  const canUnlink = user.providerData.length > 1;
+  // Any sign-in method can go, as long as one (Google, GitHub or a passkey) is left.
+  const canUnlink = providerIds.length + passkeys.length > 1;
 
   return (
     <div className="rounded-lg border border-[var(--border)] p-6 bg-[var(--card)] mb-8">
@@ -23,6 +42,14 @@ export default function LinkedAccounts({ user, linkingProvider, linkError, onLin
       <p className="text-sm text-[var(--text-secondary)] mb-4">
         Link multiple sign-in methods to your account for easier access.
       </p>
+
+      {providerIds.length === 0 && (
+        <div className="mb-4 p-3 rounded-lg border border-[var(--warning)] bg-[var(--bg-secondary)]">
+          <p className="text-sm" style={{ color: 'var(--warning)' }}>
+            Only a passkey can sign in to this account. Link Google or GitHub as a backup, in case you lose it.
+          </p>
+        </div>
+      )}
 
       {linkError && (
         <div className="mb-4 p-3 rounded-lg border border-[var(--danger)] bg-[var(--bg-secondary)]">
@@ -99,6 +126,54 @@ export default function LinkedAccounts({ user, linkingProvider, linkError, onLin
             >
               {linkingProvider === 'github' ? 'Linking...' : 'Link'}
             </button>
+          )}
+        </div>
+
+        {/* Passkeys */}
+        <div className="p-3 rounded-lg bg-[var(--bg-secondary)]">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-3">
+              <svg className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="15" r="4" /><path d="M10.85 12.15 19 4m-3 3 2 2m-5 1 2 2" strokeLinecap="round" strokeLinejoin="round" /></svg>
+              <div>
+                <p className="font-medium text-sm">Passkeys</p>
+                <p className="text-xs text-[var(--text-secondary)]">
+                  {passkeys.length ? `${passkeys.length} saved` : 'Sign in with Face ID, a fingerprint or your screen lock'}
+                </p>
+              </div>
+            </div>
+            <button
+              onClick={onAddPasskey}
+              disabled={passkeyBusy}
+              className="px-3 py-1.5 text-sm rounded-lg border border-[var(--primary)] hover:bg-[var(--bg)] active:scale-[0.98] transition-all duration-200 disabled:opacity-50"
+              style={{ color: 'var(--primary)' }}
+            >
+              {passkeyBusy ? 'Waiting...' : 'Add passkey'}
+            </button>
+          </div>
+          {passkeys.length > 0 && (
+            <ul className="mt-3 space-y-2">
+              {passkeys.map(passkey => (
+                <li key={passkey.id} className="flex items-center justify-between gap-3 pl-8">
+                  <div>
+                    <p className="text-sm">{passkey.name}</p>
+                    <p className="text-xs text-[var(--text-secondary)]">
+                      Added {day(passkey.created_at)}
+                      {passkey.last_used ? ` · last used ${day(passkey.last_used)}` : ''}
+                      {passkey.synced ? ' · synced across your devices' : ''}
+                    </p>
+                  </div>
+                  <button
+                    onClick={() => onRemovePasskey(passkey.id)}
+                    disabled={passkeyBusy || !canUnlink}
+                    title={canUnlink ? undefined : 'Your only way to sign in can\'t be removed'}
+                    className="px-3 py-1.5 text-sm rounded-lg border border-[var(--danger)] hover:bg-[var(--bg)] active:scale-[0.98] transition-all duration-200 disabled:opacity-50 disabled:cursor-not-allowed"
+                    style={{ color: 'var(--danger)' }}
+                  >
+                    Remove
+                  </button>
+                </li>
+              ))}
+            </ul>
           )}
         </div>
       </div>

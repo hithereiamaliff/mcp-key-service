@@ -1,0 +1,103 @@
+'use client';
+
+import { browserSupportsWebAuthn, startAuthentication, startRegistration } from '@simplewebauthn/browser';
+import { signInWithCustomToken } from 'firebase/auth';
+import { getFirebaseAuth, getIdToken } from './firebase';
+
+// Our own passkeys: the key service checks them and answers with a Firebase custom token, which signs
+// the browser in like any other method.
+
+export { browserSupportsWebAuthn };
+
+export interface PasskeyInfo {
+  id: string;
+  name: string;
+  created_at: string;
+  last_used: string | null;
+  synced: boolean;
+}
+
+// A friendly name for a passkey made on this device.
+export function deviceName(): string {
+  const ua = typeof navigator === 'undefined' ? '' : navigator.userAgent;
+  if (/iPhone/.test(ua)) return 'iPhone';
+  if (/iPad/.test(ua)) return 'iPad';
+  if (/Android/.test(ua)) return 'Android';
+  if (/Macintosh/.test(ua)) return 'Mac';
+  if (/Windows/.test(ua)) return 'Windows';
+  if (/Linux/.test(ua)) return 'Linux';
+  return 'Passkey';
+}
+
+// Browser errors in plain words: cancelled, timed out, or already registered on this device.
+export function passkeyErrorMessage(err: unknown): string {
+  const e = err as { name?: string; message?: string };
+  if (e?.name === 'NotAllowedError') return 'The passkey request was cancelled or timed out.';
+  if (e?.name === 'InvalidStateError') return 'This device already has a passkey for this account.';
+  return e?.message || 'The passkey request failed.';
+}
+
+async function call(path: string, method: string, body?: unknown, token?: string | null) {
+  const res = await fetch(path, {
+    method,
+    headers: {
+      ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+    ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || 'The passkey request failed.');
+  return data;
+}
+
+// Create an account with a passkey: no email, no Google or GitHub.
+export async function signUpWithPasskey(displayName: string) {
+  const auth = getFirebaseAuth();
+  if (!auth) throw new Error('Sign-in is not configured');
+  const { challenge_id, options } = await call('/api/passkeys/signup/options', 'POST', { display_name: displayName });
+  const response = await startRegistration({ optionsJSON: options });
+  const { custom_token } = await call('/api/passkeys/signup/verify', 'POST', { challenge_id, response, name: deviceName() });
+  // The dashboard then suggests linking Google or GitHub as a backup.
+  sessionStorage.setItem('passkey-welcome', '1');
+  return signInWithCustomToken(auth, custom_token);
+}
+
+// Sign in with any passkey saved for this site.
+export async function signInWithPasskey() {
+  const auth = getFirebaseAuth();
+  if (!auth) throw new Error('Sign-in is not configured');
+  const { challenge_id, options } = await call('/api/passkeys/login/options', 'POST', {});
+  const response = await startAuthentication({ optionsJSON: options });
+  const { custom_token } = await call('/api/passkeys/login/verify', 'POST', { challenge_id, response });
+  return signInWithCustomToken(auth, custom_token);
+}
+
+// Sign in again with one of this account's passkeys (before Show URL). Returns a fresh ID token.
+export async function reauthenticateWithPasskey(): Promise<string | null> {
+  const auth = getFirebaseAuth();
+  const user = auth?.currentUser;
+  if (!auth || !user) return null;
+  const { challenge_id, options } = await call('/api/passkeys/login/options', 'POST', {});
+  const response = await startAuthentication({ optionsJSON: options });
+  const { custom_token } = await call('/api/passkeys/login/verify', 'POST', { challenge_id, response, expect_uid: user.uid });
+  const credential = await signInWithCustomToken(auth, custom_token);
+  return credential.user.getIdToken(true);
+}
+
+export async function listPasskeys(): Promise<PasskeyInfo[]> {
+  const data = await call('/api/user/passkeys', 'GET', undefined, await getIdToken());
+  return data.passkeys ?? [];
+}
+
+// Add a passkey (this device, or a phone or security key) to the signed-in account.
+export async function addPasskey(): Promise<PasskeyInfo> {
+  const { challenge_id, options } = await call('/api/user/passkeys/options', 'POST', {}, await getIdToken());
+  const response = await startRegistration({ optionsJSON: options });
+  const data = await call('/api/user/passkeys/verify', 'POST', { challenge_id, response, name: deviceName() }, await getIdToken());
+  return data.passkey;
+}
+
+export async function removePasskey(id: string): Promise<void> {
+  await call(`/api/user/passkeys/${encodeURIComponent(id)}`, 'DELETE', undefined, await getIdToken());
+}

@@ -9,6 +9,7 @@ import ConnectionForm from '@/components/ConnectionForm';
 import ConnectionCard from '@/components/ConnectionCard';
 import KeyDisplay from '@/components/KeyDisplay';
 import LinkedAccounts from '@/components/LinkedAccounts';
+import { addPasskey, listPasskeys, passkeyErrorMessage, removePasskey, type PasskeyInfo } from '@/lib/passkeys';
 import PriceDisplay from '@/components/PriceDisplay';
 import CurrencySelector from '@/components/CurrencySelector';
 import RatesAttribution from '@/components/RatesAttribution';
@@ -53,6 +54,10 @@ export default function DashboardPage() {
   const [previewMode, setPreviewMode] = useState(false);
   const [linkingProvider, setLinkingProvider] = useState<'google' | 'github' | null>(null);
   const [linkError, setLinkError] = useState<string | null>(null);
+  const [passkeys, setPasskeys] = useState<PasskeyInfo[]>([]);
+  const [passkeyBusy, setPasskeyBusy] = useState(false);
+  // After signing up with a passkey: suggest linking Google or GitHub as a backup.
+  const [showPasskeyWelcome, setShowPasskeyWelcome] = useState(false);
   const fetchRequestIdRef = useRef(0);
   const router = useRouter();
   const firebaseConfigured = isFirebaseClientConfigured();
@@ -186,6 +191,75 @@ export default function DashboardPage() {
     if (!previewMode && user) void fetchData();
   }, [previewMode, user, fetchData]);
 
+  const refreshPasskeys = useCallback(async () => {
+    try {
+      setPasskeys(await listPasskeys());
+    } catch {
+      // Shown as none; adding one reports its own errors.
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!previewMode && user) void refreshPasskeys();
+  }, [previewMode, user, refreshPasskeys]);
+
+  useEffect(() => {
+    if (sessionStorage.getItem('passkey-welcome') === '1') {
+      sessionStorage.removeItem('passkey-welcome');
+      setShowPasskeyWelcome(true);
+    }
+  }, []);
+
+  async function handleLink(provider: 'google' | 'github') {
+    if (!user) return;
+    const label = provider === 'google' ? 'Google' : 'GitHub';
+    setLinkingProvider(provider);
+    setLinkError(null);
+    try {
+      await (provider === 'google' ? linkGoogle(user) : linkGitHub(user));
+      const auth = getFirebaseAuth();
+      await auth?.currentUser?.reload();
+      setUser(auth?.currentUser ?? null);
+      setShowPasskeyWelcome(false);
+    } catch (err: unknown) {
+      const e = err as { code?: string; message?: string };
+      if (e.code === 'auth/credential-already-in-use') {
+        setLinkError(`This ${label} account is already linked to another user.`);
+      } else if (e.code !== 'auth/popup-closed-by-user') {
+        setLinkError(e.message || `Failed to link ${label} account`);
+      }
+    } finally {
+      setLinkingProvider(null);
+    }
+  }
+
+  async function handleAddPasskey() {
+    setPasskeyBusy(true);
+    setLinkError(null);
+    try {
+      await addPasskey();
+      await refreshPasskeys();
+    } catch (err) {
+      setLinkError(passkeyErrorMessage(err));
+    } finally {
+      setPasskeyBusy(false);
+    }
+  }
+
+  async function handleRemovePasskey(id: string) {
+    if (!window.confirm('Remove this passkey? It will no longer sign in to this account.')) return;
+    setPasskeyBusy(true);
+    setLinkError(null);
+    try {
+      await removePasskey(id);
+      await refreshPasskeys();
+    } catch (err) {
+      setLinkError((err as Error).message);
+    } finally {
+      setPasskeyBusy(false);
+    }
+  }
+
   if (loading) {
     return (
       <div className="min-h-screen flex items-center justify-center">
@@ -251,47 +325,11 @@ export default function DashboardPage() {
             user={user}
             linkingProvider={linkingProvider}
             linkError={linkError}
-            onLinkGoogle={async () => {
-              setLinkingProvider('google');
-              setLinkError(null);
-              try {
-                await linkGoogle(user);
-                const auth = getFirebaseAuth();
-                await auth?.currentUser?.reload();
-                setUser(auth?.currentUser ?? null);
-              } catch (err: unknown) {
-                const e = err as { code?: string; message?: string };
-                if (e.code === 'auth/credential-already-in-use') {
-                  setLinkError('This Google account is already linked to another user.');
-                } else if (e.code !== 'auth/popup-closed-by-user') {
-                  setLinkError(e.message || 'Failed to link Google account');
-                }
-              } finally {
-                setLinkingProvider(null);
-              }
-            }}
-            onLinkGitHub={async () => {
-              setLinkingProvider('github');
-              setLinkError(null);
-              try {
-                await linkGitHub(user);
-                const auth = getFirebaseAuth();
-                await auth?.currentUser?.reload();
-                setUser(auth?.currentUser ?? null);
-              } catch (err: unknown) {
-                const e = err as { code?: string; message?: string };
-                if (e.code === 'auth/credential-already-in-use') {
-                  setLinkError('This GitHub account is already linked to another user.');
-                } else if (e.code !== 'auth/popup-closed-by-user') {
-                  setLinkError(e.message || 'Failed to link GitHub account');
-                }
-              } finally {
-                setLinkingProvider(null);
-              }
-            }}
+            onLinkGoogle={() => handleLink('google')}
+            onLinkGitHub={() => handleLink('github')}
             onUnlink={async (providerId: string) => {
-              if (user.providerData.length <= 1) {
-                setLinkError('You must have at least one sign-in method linked.');
+              if (user.providerData.length + passkeys.length <= 1) {
+                setLinkError('You must keep at least one way to sign in (Google, GitHub or a passkey).');
                 return;
               }
               setLinkError(null);
@@ -305,6 +343,10 @@ export default function DashboardPage() {
                 setLinkError(e.message || 'Failed to unlink account');
               }
             }}
+            passkeys={passkeys}
+            passkeyBusy={passkeyBusy}
+            onAddPasskey={handleAddPasskey}
+            onRemovePasskey={handleRemovePasskey}
           />
         )}
 
@@ -415,6 +457,45 @@ export default function DashboardPage() {
         )}
 
         {/* Upgrade Modal */}
+        {showPasskeyWelcome && user && user.providerData.length === 0 && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50" onClick={() => setShowPasskeyWelcome(false)}>
+            <div
+              className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-8 max-w-md w-full mx-4 shadow-xl"
+              onClick={e => e.stopPropagation()}
+            >
+              <h2 className="text-xl font-bold mb-2">Add a backup way to sign in</h2>
+              <p className="text-[var(--text-secondary)] mb-4">
+                Your account was created with a passkey. If that passkey is lost (a new phone, a reset device), you
+                won&apos;t be able to sign in. Link Google or GitHub now as a backup; you can also add a passkey on
+                another device later in Linked Accounts.
+              </p>
+              {linkError && <p className="text-sm mb-4" style={{ color: 'var(--danger)' }}>{linkError}</p>}
+              <div className="flex gap-3 mb-3">
+                <button
+                  onClick={() => handleLink('google')}
+                  disabled={linkingProvider !== null}
+                  className="flex-1 py-2 px-4 rounded-lg font-medium border border-[var(--border)] hover:bg-[var(--bg-secondary)] disabled:opacity-50 transition-all duration-200 cursor-pointer"
+                >
+                  {linkingProvider === 'google' ? 'Linking...' : 'Link Google'}
+                </button>
+                <button
+                  onClick={() => handleLink('github')}
+                  disabled={linkingProvider !== null}
+                  className="flex-1 py-2 px-4 rounded-lg font-medium border border-[var(--border)] hover:bg-[var(--bg-secondary)] disabled:opacity-50 transition-all duration-200 cursor-pointer"
+                >
+                  {linkingProvider === 'github' ? 'Linking...' : 'Link GitHub'}
+                </button>
+              </div>
+              <button
+                onClick={() => setShowPasskeyWelcome(false)}
+                className="w-full py-2 px-4 rounded-lg text-sm text-[var(--text-secondary)] hover:bg-[var(--bg-secondary)] transition-all duration-200 cursor-pointer"
+              >
+                Not now
+              </button>
+            </div>
+          </div>
+        )}
+
         {showUpgradeModal && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50" onClick={() => setShowUpgradeModal(false)}>
             <div

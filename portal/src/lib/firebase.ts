@@ -135,7 +135,13 @@ export async function reauthenticate(): Promise<string | null> {
   const user = a?.currentUser;
   if (!user) return null;
   const methods = user.providerData.map(p => p.providerId);
-  const provider = methods.includes('google.com') || !methods.includes('github.com') ? new GoogleAuthProvider() : new GithubAuthProvider();
+  const provider = methods.includes('google.com')
+    ? new GoogleAuthProvider()
+    : methods.includes('github.com')
+      ? new GithubAuthProvider()
+      : null;
+  // An account made with a passkey has neither: the caller signs in again with a passkey instead.
+  if (!provider) return null;
   await reauthenticateWithPopup(user, provider);
   return user.getIdToken(true);
 }

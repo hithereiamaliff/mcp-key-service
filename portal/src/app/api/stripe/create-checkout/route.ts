@@ -23,7 +23,8 @@ export async function POST(req: NextRequest) {
     success_url: `${origin}/success?session_id={CHECKOUT_SESSION_ID}`,
     cancel_url: `${origin}/dashboard`,
     client_reference_id: auth.user!.uid,
-    customer_email: auth.user!.email,
+    // Accounts made with a passkey have no email: Stripe Checkout asks for one.
+    ...(auth.user!.email ? { customer_email: auth.user!.email } : {}),
     metadata: {
       firebase_uid: auth.user!.uid,
     },

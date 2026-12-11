@@ -34,11 +34,12 @@ export function userAuth(req: Request, res: Response, next: NextFunction): void 
   }
 
   verifyIdToken(token).then(decoded => {
-    if (!decoded || !decoded.uid || !decoded.email) {
+    // Accounts made with a passkey have no email address.
+    if (!decoded || !decoded.uid) {
       res.status(401).json({ error: 'Invalid or expired authentication token' });
       return;
     }
-    req.user = { uid: decoded.uid, email: decoded.email, authTime: decoded.auth_time };
+    req.user = { uid: decoded.uid, email: decoded.email ?? '', authTime: decoded.auth_time };
     next();
   }).catch(() => {
     res.status(401).json({ error: 'Authentication failed' });

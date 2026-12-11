@@ -67,11 +67,20 @@ export async function POST(req: NextRequest) {
         const uid = await findUidByCustomer(customerId, subscription);
 
         if (uid) {
+          // A passkey account has no email until it subscribes: pass on the one given at checkout.
+          let email: string | undefined;
+          try {
+            const customer = await getStripe().customers.retrieve(customerId);
+            if (!('deleted' in customer && customer.deleted)) email = customer.email ?? undefined;
+          } catch {
+            email = undefined;
+          }
           await backendPut(`/admin/users/${uid}/subscription`, {
             stripe_customer_id: customerId,
             subscription_status: subscription.status,
             subscription_id: subscription.id,
             current_period_end: new Date(subscription.current_period_end * 1000).toISOString(),
+            ...(email ? { email } : {}),
           });
 
           // Reactivate keys if subscription became active

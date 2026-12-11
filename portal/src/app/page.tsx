@@ -9,6 +9,7 @@ import {
   getIdToken,
   isFirebaseClientConfigured,
 } from '@/lib/firebase';
+import { browserSupportsWebAuthn, passkeyErrorMessage, signInWithPasskey, signUpWithPasskey } from '@/lib/passkeys';
 import Navbar from '@/components/Navbar';
 import PriceDisplay from '@/components/PriceDisplay';
 import CurrencySelector from '@/components/CurrencySelector';
@@ -20,7 +21,14 @@ export default function LandingPage() {
   const [loading, setLoading] = useState(true);
   const [authLoading, setAuthLoading] = useState(false);
   const [error, setError] = useState('');
+  const [passkeySupported, setPasskeySupported] = useState(true);
+  const [showPasskeySignup, setShowPasskeySignup] = useState(false);
+  const [passkeyDisplayName, setPasskeyDisplayName] = useState('');
   const router = useRouter();
+
+  useEffect(() => {
+    setPasskeySupported(browserSupportsWebAuthn());
+  }, []);
   const firebaseConfigured = isFirebaseClientConfigured();
   const previewAvailable = process.env.NODE_ENV === 'development' && !firebaseConfigured;
 
@@ -73,6 +81,31 @@ export default function LandingPage() {
       await signInWithGitHub();
     } catch (err) {
       setError((err as Error).message);
+    } finally {
+      setAuthLoading(false);
+    }
+  }
+
+  async function handlePasskeySignIn() {
+    setAuthLoading(true);
+    setError('');
+    try {
+      await signInWithPasskey();
+    } catch (err) {
+      setError(passkeyErrorMessage(err));
+    } finally {
+      setAuthLoading(false);
+    }
+  }
+
+  async function handlePasskeySignUp(e: React.FormEvent) {
+    e.preventDefault();
+    setAuthLoading(true);
+    setError('');
+    try {
+      await signUpWithPasskey(passkeyDisplayName);
+    } catch (err) {
+      setError(passkeyErrorMessage(err));
     } finally {
       setAuthLoading(false);
     }
@@ -149,6 +182,74 @@ export default function LandingPage() {
               Continue with GitHub
             </button>
           </div>
+
+          <div className="flex items-center gap-3 text-xs text-[var(--text-secondary)]">
+            <div className="flex-1 border-t border-[var(--border)]" />
+            or
+            <div className="flex-1 border-t border-[var(--border)]" />
+          </div>
+
+          <button
+            onClick={handlePasskeySignIn}
+            disabled={authLoading || !firebaseConfigured || !passkeySupported}
+            className="w-full py-2.5 px-4 rounded-lg border border-[var(--border)] font-medium hover:bg-[var(--bg-secondary)] hover:border-[var(--primary)] hover:shadow-md active:scale-[0.98] transition-all duration-200 disabled:opacity-50 disabled:hover:border-[var(--border)] disabled:hover:shadow-none disabled:active:scale-100 flex items-center justify-center gap-2 cursor-pointer"
+          >
+            <svg className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="15" r="4" /><path d="M10.85 12.15 19 4m-3 3 2 2m-5 1 2 2" strokeLinecap="round" strokeLinejoin="round" /></svg>
+            Sign in with a passkey
+          </button>
+
+          {!showPasskeySignup ? (
+            <p className="text-center text-sm text-[var(--text-secondary)]">
+              No Google or GitHub account?{' '}
+              <button
+                type="button"
+                onClick={() => setShowPasskeySignup(true)}
+                disabled={!firebaseConfigured || !passkeySupported}
+                className="underline hover:text-[var(--text)] disabled:opacity-50 cursor-pointer"
+              >
+                Create an account with a passkey
+              </button>
+            </p>
+          ) : (
+            <form onSubmit={handlePasskeySignUp} className="space-y-3 rounded-lg border border-[var(--border)] p-4 bg-[var(--bg-secondary)]">
+              <div>
+                <label className="block text-sm font-medium mb-1">Your name (optional)</label>
+                <input
+                  type="text"
+                  value={passkeyDisplayName}
+                  onChange={e => setPasskeyDisplayName(e.target.value)}
+                  maxLength={60}
+                  placeholder="Shown in your passkey manager"
+                  className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--bg)] text-[var(--text)]"
+                />
+              </div>
+              <p className="text-xs text-[var(--text-secondary)]">
+                Your device saves a passkey and unlocks it with Face ID, a fingerprint or your screen lock. No email or
+                password needed. You can link Google or GitHub later as a backup.
+              </p>
+              <div className="flex gap-2">
+                <button
+                  type="submit"
+                  disabled={authLoading}
+                  className="flex-1 py-2 px-4 rounded-lg font-medium text-white disabled:opacity-50 hover:brightness-110 transition-all duration-200 cursor-pointer"
+                  style={{ backgroundColor: 'var(--primary)' }}
+                >
+                  {authLoading ? 'Waiting for your passkey...' : 'Create account with passkey'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowPasskeySignup(false)}
+                  className="py-2 px-4 rounded-lg border border-[var(--border)] hover:bg-[var(--bg)] cursor-pointer"
+                >
+                  Cancel
+                </button>
+              </div>
+            </form>
+          )}
+
+          {firebaseConfigured && !passkeySupported && (
+            <p className="text-xs text-center text-[var(--text-secondary)]">This browser doesn&apos;t support passkeys.</p>
+          )}
 
           {error && (
             <p className="text-sm text-center" style={{ color: 'var(--danger)' }}>{error}</p>

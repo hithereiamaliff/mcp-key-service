@@ -81,6 +81,13 @@ const firebaseAdminProjectId = process.env.FIREBASE_ADMIN_PROJECT_ID || '';
 const firebaseAdminClientEmail = process.env.FIREBASE_ADMIN_CLIENT_EMAIL || '';
 const firebaseAdminPrivateKey = process.env.FIREBASE_ADMIN_PRIVATE_KEY || '';
 
+// Passkeys (WebAuthn): the portal's domain and origin(s). Passkeys are bound to this domain.
+const webauthnRpId = process.env.WEBAUTHN_RP_ID || 'mcpkeys.techmavie.digital';
+const webauthnOrigins = (process.env.WEBAUTHN_ORIGIN || 'https://mcpkeys.techmavie.digital')
+  .split(',')
+  .map(s => s.trim())
+  .filter(Boolean);
+
 // Admin UIDs: comma-separated Firebase UIDs that get is_admin=1 on first sync
 const adminUids = (process.env.ADMIN_UIDS || '').split(',').map(s => s.trim()).filter(Boolean);
 
@@ -96,4 +103,5 @@ export const config = {
   firebaseAdminClientEmail,
   firebaseAdminPrivateKey,
   adminUids,
+  webauthn: { rpID: webauthnRpId, rpName: 'MCP Key Service', origins: webauthnOrigins },
 };

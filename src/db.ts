@@ -38,6 +38,28 @@ export interface KeyMetadata {
   url_saved: number;
 }
 
+export interface PasskeyRow {
+  credential_id: string;       // base64url
+  user_id: string;             // Firebase uid
+  public_key: string;          // base64url COSE public key (no secret is stored)
+  counter: number;
+  transports: string | null;   // JSON array
+  device_type: string | null;  // singleDevice | multiDevice
+  backed_up: number;           // 1 when the passkey syncs (iCloud Keychain, Google Password Manager...)
+  name: string;
+  created_at: string;
+  last_used: string | null;
+}
+
+export interface ChallengeRow {
+  id: string;
+  challenge: string;
+  purpose: string;             // signup | login | add
+  user_id: string | null;
+  display_name: string | null;
+  expires_at: number;          // ms since 1970
+}
+
 export interface UserRow {
   firebase_uid: string;
   email: string;
@@ -91,6 +113,28 @@ export class KeyDB {
         timestamp TEXT NOT NULL
       );
 
+      CREATE TABLE IF NOT EXISTS passkeys (
+        credential_id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        public_key TEXT NOT NULL,
+        counter INTEGER NOT NULL DEFAULT 0,
+        transports TEXT,
+        device_type TEXT,
+        backed_up INTEGER NOT NULL DEFAULT 0,
+        name TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        last_used TEXT
+      );
+
+      CREATE TABLE IF NOT EXISTS webauthn_challenges (
+        id TEXT PRIMARY KEY,
+        challenge TEXT NOT NULL,
+        purpose TEXT NOT NULL,
+        user_id TEXT,
+        display_name TEXT,
+        expires_at INTEGER NOT NULL
+      );
+
       CREATE TABLE IF NOT EXISTS users (
         firebase_uid TEXT PRIMARY KEY,
         email TEXT NOT NULL,
@@ -125,6 +169,7 @@ export class KeyDB {
 
     // Ensure indices exist
     this.db.exec(`
+      CREATE INDEX IF NOT EXISTS idx_passkeys_user_id ON passkeys(user_id);
       CREATE INDEX IF NOT EXISTS idx_keys_user_id ON keys(user_id);
       CREATE INDEX IF NOT EXISTS idx_keys_status ON keys(status);
     `);
@@ -385,10 +430,18 @@ export class KeyDB {
       INSERT INTO users (firebase_uid, email, display_name, created_at, updated_at)
       VALUES (?, ?, ?, ?, ?)
       ON CONFLICT(firebase_uid) DO UPDATE SET
-        email = excluded.email,
+        email = CASE WHEN excluded.email != '' THEN excluded.email ELSE users.email END,
         display_name = excluded.display_name,
         updated_at = excluded.updated_at
     `).run(uid, email, displayName, now, now);
+  }
+
+  // Record an email for an account that has none (a passkey account that subscribed through Stripe).
+  setUserEmailIfMissing(uid: string, email: string): boolean {
+    const result = this.db.prepare(
+      "UPDATE users SET email = ?, updated_at = ? WHERE firebase_uid = ? AND (email IS NULL OR email = '')"
+    ).run(email, new Date().toISOString(), uid);
+    return result.changes === 1;
   }
 
   getUser(uid: string): UserRow | null {
@@ -424,6 +477,53 @@ export class KeyDB {
 
   listUsers(): UserRow[] {
     return this.db.prepare('SELECT * FROM users ORDER BY created_at DESC').all() as UserRow[];
+  }
+
+  // ─── Passkeys ───────────────────────────────────────────────
+
+  savePasskey(row: Omit<PasskeyRow, 'last_used'>): void {
+    this.db.prepare(`
+      INSERT INTO passkeys (credential_id, user_id, public_key, counter, transports, device_type, backed_up, name, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(row.credential_id, row.user_id, row.public_key, row.counter, row.transports, row.device_type, row.backed_up, row.name, row.created_at);
+  }
+
+  getPasskey(credentialId: string): PasskeyRow | undefined {
+    return this.db.prepare('SELECT * FROM passkeys WHERE credential_id = ?').get(credentialId) as PasskeyRow | undefined;
+  }
+
+  listPasskeysByUser(userId: string): PasskeyRow[] {
+    return this.db.prepare('SELECT * FROM passkeys WHERE user_id = ? ORDER BY created_at').all(userId) as PasskeyRow[];
+  }
+
+  updatePasskeyUsage(credentialId: string, counter: number, backedUp: boolean): void {
+    this.db.prepare('UPDATE passkeys SET counter = ?, backed_up = ?, last_used = ? WHERE credential_id = ?')
+      .run(counter, backedUp ? 1 : 0, new Date().toISOString(), credentialId);
+  }
+
+  deletePasskey(credentialId: string, userId: string): boolean {
+    const result = this.db.prepare('DELETE FROM passkeys WHERE credential_id = ? AND user_id = ?').run(credentialId, userId);
+    return result.changes === 1;
+  }
+
+  // A WebAuthn challenge, kept for a few minutes and usable once.
+  saveChallenge(row: ChallengeRow): void {
+    this.db.prepare('DELETE FROM webauthn_challenges WHERE expires_at < ?').run(Date.now());
+    this.db.prepare(
+      'INSERT INTO webauthn_challenges (id, challenge, purpose, user_id, display_name, expires_at) VALUES (?, ?, ?, ?, ?, ?)'
+    ).run(row.id, row.challenge, row.purpose, row.user_id, row.display_name, row.expires_at);
+  }
+
+  // Take (and delete) a challenge: undefined when unknown, used, expired or meant for another step.
+  takeChallenge(id: string, purpose: string): ChallengeRow | undefined {
+    const take = this.db.transaction(() => {
+      const row = this.db.prepare('SELECT * FROM webauthn_challenges WHERE id = ?').get(id) as ChallengeRow | undefined;
+      if (row) this.db.prepare('DELETE FROM webauthn_challenges WHERE id = ?').run(id);
+      return row;
+    });
+    const row = take();
+    if (!row || row.purpose !== purpose || row.expires_at < Date.now()) return undefined;
+    return row;
   }
 
   // ─── Audit ──────────────────────────────────────────────────
