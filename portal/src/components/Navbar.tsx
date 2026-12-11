@@ -43,7 +43,7 @@ export default function Navbar() {
         </button>
         {user && (
           <div className="flex items-center gap-3">
-            <span className="text-sm text-[var(--text-secondary)]">{user.email}</span>
+            <span className="text-sm text-[var(--text-secondary)]">{user.email || user.displayName || 'Passkey account'}</span>
             <button
               onClick={() => signOut()}
               className="text-sm px-3 py-1 rounded border border-[var(--border)] hover:bg-[var(--bg-secondary)]"

@@ -16,6 +16,9 @@ services:
       - FIREBASE_ADMIN_CLIENT_EMAIL=${FIREBASE_ADMIN_CLIENT_EMAIL}
       - FIREBASE_ADMIN_PRIVATE_KEY=${FIREBASE_ADMIN_PRIVATE_KEY}
       - ADMIN_UIDS=${ADMIN_UIDS}
+      # Passkeys are bound to the portal's domain
+      - WEBAUTHN_RP_ID=${WEBAUTHN_RP_ID:-mcpkeys.techmavie.digital}
+      - WEBAUTHN_ORIGIN=${WEBAUTHN_ORIGIN:-https://mcpkeys.techmavie.digital}
     volumes:
       - key-data:/app/data
     healthcheck:

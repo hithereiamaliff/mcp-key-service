@@ -7,7 +7,18 @@ import { applyCredentialUpdate, CONNECTORS, describeSavedFields, validateCredent
 import { RateLimiter } from './rate-limiter.js';
 import { extractApiKey, isRecentSignIn, mcpUrl, RECENT_SIGN_IN_SECONDS } from './mcp-url.js';
 import { userAuth, requireActiveSubscription, requireKeyOwnership } from './auth-middleware.js';
-import { isFirebaseConfigured } from './firebase-admin.js';
+import { createCustomToken, createPasskeyUser, isFirebaseConfigured, linkedProviderCount } from './firebase-admin.js';
+import {
+  addOptions,
+  canRemovePasskey,
+  describePasskey,
+  loginOptions,
+  PasskeyError,
+  signupOptions,
+  verifyAdd,
+  verifyLogin,
+  verifySignup,
+} from './passkeys.js';
 
 const app = express();
 const db = new KeyDB(config.dataDir);
@@ -19,6 +30,9 @@ const rotateLimiter = new RateLimiter(10, 60 * 60 * 1000);    // 10/hour
 const updateLimiter = new RateLimiter(30, 60 * 60 * 1000);    // 30/hour
 const revealLimiter = new RateLimiter(30, 60 * 60 * 1000);    // 30/hour per user
 const saveUrlLimiter = new RateLimiter(30, 60 * 60 * 1000);   // 30/hour per user
+const passkeySignupLimiter = new RateLimiter(20, 60 * 60 * 1000); // 20/hour per visitor (options + verify)
+const passkeyLoginLimiter = new RateLimiter(60, 60 * 60 * 1000);  // 60/hour per visitor (options + verify)
+const passkeyAddLimiter = new RateLimiter(20, 60 * 60 * 1000);    // 20/hour per user
 
 // --- Middleware ---
 app.set('trust proxy', config.trustProxy);
@@ -481,6 +495,121 @@ app.post('/api/user/claim-key', userAuth, (req, res) => {
   res.json({ message: 'Key claimed successfully' });
 });
 
+// ─── Passkeys (our own WebAuthn, signed in through Firebase custom tokens) ───
+
+// The sign-up and sign-in steps are called by the portal only (with the admin key), which passes the
+// visitor's address (nginx's X-Real-IP) for rate limiting: every request reaches this service from the
+// portal's own address, so an IP limit would otherwise be shared by all visitors.
+function isPortalRequest(req: express.Request): boolean {
+  const authHeader = req.headers.authorization;
+  const token = authHeader?.startsWith('Bearer ') ? authHeader.slice(7) : (req.headers['x-admin-key'] as string | undefined);
+  return Boolean(token) && token === config.adminApiKey;
+}
+
+function portalOnly(req: express.Request, res: express.Response, next: express.NextFunction): void {
+  if (!isPortalRequest(req)) {
+    res.status(401).json({ error: 'Unauthorized' });
+    return;
+  }
+  next();
+}
+
+function clientIp(req: express.Request): string {
+  const forwarded = isPortalRequest(req) ? req.get('X-Client-IP')?.trim() : undefined;
+  return forwarded && forwarded.length <= 64 ? forwarded : req.ip || 'unknown';
+}
+
+function limitByClientIp(limiter: RateLimiter) {
+  return (req: express.Request, res: express.Response, next: express.NextFunction): void => {
+    const result = limiter.check(`ip:${clientIp(req)}`);
+    if (!result.allowed) {
+      const retryAfterSec = Math.ceil(result.retryAfterMs / 1000);
+      res.set('Retry-After', String(retryAfterSec));
+      res.status(429).json({ error: 'Too many requests', retry_after_seconds: retryAfterSec });
+      return;
+    }
+    next();
+  };
+}
+
+// Sign-in finishes in Firebase, so passkeys need it configured.
+function requireFirebase(_req: express.Request, res: express.Response, next: express.NextFunction): void {
+  if (!isFirebaseConfigured()) {
+    res.status(503).json({ error: 'User authentication is not configured' });
+    return;
+  }
+  next();
+}
+
+// Passkey errors carry their own status and message; anything else is a 500 without details.
+function passkeyRoute(handler: (req: express.Request, res: express.Response) => Promise<void>) {
+  return (req: express.Request, res: express.Response): void => {
+    handler(req, res).catch((err: unknown) => {
+      if (err instanceof PasskeyError) {
+        res.status(err.status).json({ error: err.message });
+        return;
+      }
+      console.error('Passkey request failed:', err);
+      res.status(500).json({ error: 'The passkey request failed. Try again.' });
+    });
+  };
+}
+
+// Create an account with a passkey (no email, no Google or GitHub).
+app.post('/api/passkeys/signup/options', portalOnly, requireFirebase, limitByClientIp(passkeySignupLimiter), passkeyRoute(async (req, res) => {
+  res.json(await signupOptions(db, config.webauthn, req.body?.display_name));
+}));
+
+app.post('/api/passkeys/signup/verify', portalOnly, requireFirebase, limitByClientIp(passkeySignupLimiter), passkeyRoute(async (req, res) => {
+  const { uid, displayName, passkey } = await verifySignup(db, config.webauthn, req.body?.challenge_id, req.body?.response, req.body?.name);
+  await createPasskeyUser(uid, displayName);
+  db.createUser(uid, '', displayName ?? null);
+  db.savePasskey(passkey);
+  db.logEvent('passkey-signup', null, null, clientIp(req));
+  res.status(201).json({ custom_token: await createCustomToken(uid), uid });
+}));
+
+// Sign in with any passkey saved for this site. expect_uid (signing in again) refuses another account's.
+app.post('/api/passkeys/login/options', portalOnly, requireFirebase, limitByClientIp(passkeyLoginLimiter), passkeyRoute(async (_req, res) => {
+  res.json(await loginOptions(db, config.webauthn));
+}));
+
+app.post('/api/passkeys/login/verify', portalOnly, requireFirebase, limitByClientIp(passkeyLoginLimiter), passkeyRoute(async (req, res) => {
+  const expectUid = typeof req.body?.expect_uid === 'string' ? req.body.expect_uid : undefined;
+  const { uid } = await verifyLogin(db, config.webauthn, req.body?.challenge_id, req.body?.response, expectUid);
+  db.logEvent('passkey-login', null, null, clientIp(req));
+  res.json({ custom_token: await createCustomToken(uid), uid });
+}));
+
+// A signed-in user's passkeys: list, add, remove (never the last way to sign in).
+app.get('/api/user/passkeys', userAuth, (req, res) => {
+  res.json({ passkeys: db.listPasskeysByUser(req.user!.uid).map(describePasskey) });
+});
+
+app.post('/api/user/passkeys/options', userAuth, limitPerUser(passkeyAddLimiter), passkeyRoute(async (req, res) => {
+  const accountName = req.user!.email || db.getUser(req.user!.uid)?.display_name || 'MCP Keys account';
+  res.json(await addOptions(db, config.webauthn, req.user!.uid, accountName));
+}));
+
+app.post('/api/user/passkeys/verify', userAuth, limitPerUser(passkeyAddLimiter), passkeyRoute(async (req, res) => {
+  const row = await verifyAdd(db, config.webauthn, req.user!.uid, req.body?.challenge_id, req.body?.response, req.body?.name);
+  db.logEvent('passkey-add', null, null, req.ip || null);
+  res.status(201).json({ passkey: describePasskey({ ...row, last_used: null }) });
+}));
+
+app.delete('/api/user/passkeys/:id', userAuth, passkeyRoute(async (req, res) => {
+  const uid = req.user!.uid;
+  const id = req.params.id;
+  const mine = db.listPasskeysByUser(uid);
+  if (!mine.some(p => p.credential_id === id)) throw new PasskeyError(404, 'Passkey not found');
+  if (!canRemovePasskey(mine.length - 1, await linkedProviderCount(uid))) {
+    throw new PasskeyError(400, 'This passkey is your only way to sign in. Link Google or GitHub, or add another passkey first.');
+  }
+  db.deletePasskey(id, uid);
+  db.logEvent('passkey-remove', null, null, req.ip || null);
+  res.json({ message: 'Passkey removed.' });
+}));
+
 // ─── Admin Routes ─────────────────────────────────────────────
 
 function adminAuth(req: express.Request, res: express.Response, next: express.NextFunction): void {
@@ -538,8 +667,9 @@ app.post('/admin/users', adminAuth, (req, res) => {
     res.status(400).json({ error: 'firebase_uid is required' });
     return;
   }
-  if (!email || typeof email !== 'string') {
-    res.status(400).json({ error: 'email is required' });
+  // Accounts made with a passkey have no email address (empty string).
+  if (typeof email !== 'string') {
+    res.status(400).json({ error: 'email must be a string' });
     return;
   }
 
@@ -565,6 +695,11 @@ app.put('/admin/users/:uid/subscription', adminAuth, (req, res) => {
   }
 
   db.updateUserStripe(uid, stripe_customer_id, subscription_status, subscription_id || null, current_period_end || null);
+  // A passkey account has no email until it subscribes: keep the one given to Stripe at checkout.
+  const { email } = req.body;
+  if (typeof email === 'string' && email.length <= 254 && /^[^\s@]+@[^\s@]+$/.test(email)) {
+    db.setUserEmailIfMissing(uid, email);
+  }
   res.json({ message: 'Subscription updated' });
 });
 

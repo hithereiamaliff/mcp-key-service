@@ -28,6 +28,25 @@ export function isFirebaseConfigured(): boolean {
   return initialized;
 }
 
+// A Firebase account for someone who signs up with a passkey (no email, no Google or GitHub).
+export async function createPasskeyUser(uid: string, displayName: string | undefined): Promise<void> {
+  ensureInitialized();
+  await getAuth().createUser({ uid, ...(displayName ? { displayName } : {}) });
+}
+
+// A custom token for a verified passkey: the portal exchanges it for a normal Firebase session.
+export async function createCustomToken(uid: string): Promise<string> {
+  ensureInitialized();
+  return getAuth().createCustomToken(uid);
+}
+
+// How many Google, GitHub (or other) sign-ins are linked to an account.
+export async function linkedProviderCount(uid: string): Promise<number> {
+  ensureInitialized();
+  const user = await getAuth().getUser(uid);
+  return user.providerData.length;
+}
+
 export async function verifyIdToken(idToken: string): Promise<DecodedIdToken | null> {
   if (!isFirebaseConfigured()) return null;
 

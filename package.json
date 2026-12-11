@@ -13,6 +13,7 @@
   "author": "Aliff <hithereiamaliff>",
   "license": "MIT",
   "dependencies": {
+    "@simplewebauthn/server": "^13.3.3",
     "better-sqlite3": "^11.7.0",
     "cors": "^2.8.5",
     "dotenv": "^16.4.7",

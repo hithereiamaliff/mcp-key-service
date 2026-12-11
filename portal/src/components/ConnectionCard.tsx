@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { getIdToken, reauthenticate } from '@/lib/firebase';
+import { passkeyErrorMessage, reauthenticateWithPasskey } from '@/lib/passkeys';
 import ConnectionEditForm from './ConnectionEditForm';
 
 interface KeyMeta {
@@ -52,13 +53,21 @@ export default function ConnectionCard({ connection, previewMode = false, onRevo
     setUrlError('');
     setUrlBusy(true);
     try {
-      // Every time: Google or GitHub is asked again, so an open session alone can't show the URL.
+      // Every time: Google, GitHub or a passkey is asked again, so an open session alone can't show the URL.
       let token: string | null;
       try {
         token = await reauthenticate();
       } catch {
         setUrlError('Sign-in was cancelled, so the URL stays hidden.');
         return;
+      }
+      if (!token) {
+        try {
+          token = await reauthenticateWithPasskey();
+        } catch (err) {
+          setUrlError(`${passkeyErrorMessage(err)} The URL stays hidden.`);
+          return;
+        }
       }
       if (!token) {
         setUrlError('Sign in again to see this URL.');
