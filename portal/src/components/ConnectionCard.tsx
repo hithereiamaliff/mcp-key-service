@@ -181,10 +181,10 @@ export default function ConnectionCard({ connection, previewMode = false, onRevo
         </span>
       </div>
 
-      <div className="mt-3 grid grid-cols-3 gap-4 text-sm text-[var(--text-secondary)]">
+      <div className="mt-3 grid grid-cols-1 sm:grid-cols-3 gap-2 sm:gap-4 text-sm text-[var(--text-secondary)]">
         <div>
           <span className="block text-xs">Key Prefix</span>
-          <code className="text-xs">{connection.key_prefix}</code>
+          <code className="text-xs break-all">{connection.key_prefix}</code>
         </div>
         <div>
           <span className="block text-xs">Created</span>
@@ -221,26 +221,25 @@ export default function ConnectionCard({ connection, previewMode = false, onRevo
             </button>
           </div>
         ) : connection.url_saved ? (
-          <div className="mt-1 space-y-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                onClick={handleShowUrl}
-                disabled={previewMode || urlBusy}
-                className="text-xs px-3 py-1 rounded border border-[var(--border)] hover:bg-[var(--bg-secondary)] disabled:opacity-50"
-              >
-                {urlBusy ? 'Verifying...' : 'Show URL'}
-              </button>
-              <button
-                onClick={handleForgetUrl}
-                disabled={previewMode || urlBusy}
-                title="The key keeps working; the portal just stops being able to show its URL"
-                className="text-xs px-3 py-1 rounded border hover:bg-[var(--bg-secondary)] disabled:opacity-50"
-                style={{ borderColor: 'var(--warning)', color: 'var(--warning)' }}
-              >
-                Forget saved URL
-              </button>
-            </div>
-            <p className="text-xs text-[var(--text-secondary)]">You&apos;ll be asked to sign in again each time you show it.</p>
+          <div className="mt-1 flex flex-wrap items-center gap-2">
+            <button
+              onClick={handleShowUrl}
+              disabled={previewMode || urlBusy}
+              className="text-xs px-3 py-1 rounded border border-[var(--border)] hover:bg-[var(--bg-secondary)] disabled:opacity-50"
+            >
+              {urlBusy ? 'Verifying...' : 'Show URL'}
+            </button>
+            <span className="text-xs text-[var(--text-secondary)]">You&apos;ll be asked to sign in again each time.</span>
+            {/* Smaller than Show URL and pushed to the far end, so it isn't hit by mistake (it also asks first). */}
+            <button
+              onClick={handleForgetUrl}
+              disabled={previewMode || urlBusy}
+              title="The key keeps working; the portal just stops being able to show its URL"
+              className="ml-auto text-[11px] leading-4 px-2 py-0.5 rounded border hover:bg-[var(--bg-secondary)] disabled:opacity-50"
+              style={{ borderColor: 'var(--warning)', color: 'var(--warning)' }}
+            >
+              Forget saved URL
+            </button>
           </div>
         ) : savingUrl ? (
           <form onSubmit={handleSaveUrl} className="mt-1 space-y-2">
