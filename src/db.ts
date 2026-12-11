@@ -221,6 +221,29 @@ export class KeyDB {
     return true;
   }
 
+  // A user's own active (not revoked) key by its display prefix, with its encrypted credentials.
+  // Undefined unless exactly one key matches, so an edit can never reach the wrong key.
+  getUserKey(prefix: string, userId: string): KeyRow | undefined {
+    const rows = this.db.prepare(
+      'SELECT * FROM keys WHERE key_prefix = ? AND user_id = ? AND revoked = 0'
+    ).all(prefix, userId) as KeyRow[];
+    return rows.length === 1 ? rows[0] : undefined;
+  }
+
+  // Replace a key's label and credentials in place. The key itself, and so every MCP client URL
+  // that uses it, stays the same.
+  updateCredentials(
+    keyHash: string,
+    label: string,
+    encryptedData: { ciphertext: string; iv: string; tag: string }
+  ): boolean {
+    const result = this.db.prepare(`
+      UPDATE keys SET label = ?, credentials_encrypted = ?, credentials_iv = ?, credentials_tag = ?
+      WHERE key_hash = ? AND revoked = 0
+    `).run(label, encryptedData.ciphertext, encryptedData.iv, encryptedData.tag, keyHash);
+    return result.changes === 1;
+  }
+
   // Get a key's owner (for ownership verification)
   getKeyOwner(keyHash: string): string | null {
     const row = this.db.prepare(

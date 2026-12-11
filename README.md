@@ -24,14 +24,15 @@ Both run as Docker containers and communicate over an internal Docker network. T
 - Per-connector credential validation and dynamic field schemas
 - Per-server internal auth via bearer tokens
 - Admin endpoints for user management, key revocation, and usage stats
-- Built-in IP rate limiting for public registration and rotation
+- Built-in IP rate limiting for public registration and rotation (per signed-in user for edits)
+- Connections can be edited in place: the `usr_` key, and every MCP client URL using it, stays the same
 
 ### Portal
 - Firebase Authentication (Google and GitHub sign-in)
 - Google/GitHub account linking (link multiple sign-in methods)
 - Stripe subscription billing with promotion code support
 - Stripe billing portal for subscription management
-- Dashboard with connection management (create, view, revoke)
+- Dashboard with connection management (create, view, edit, revoke)
 - Admin panel for user and key management
 - Dark/light theme support
 - Preview mode for development without Firebase
@@ -183,6 +184,8 @@ The portal runs on `http://localhost:3000` and the backend on `http://localhost:
 | `/api/user/sync` | POST | Sync Firebase user to backend |
 | `/api/connections` | GET | List user's connections |
 | `/api/connections` | POST | Create a new connection |
+| `/api/connections/[prefix]` | GET | A connection's settings for the edit form (secrets are never returned) |
+| `/api/connections/[prefix]` | PATCH | Edit a connection's label and settings; its key stays the same |
 | `/api/connections/[prefix]` | DELETE | Revoke a connection |
 | `/api/rotate` | POST | Rotate an API key |
 | `/api/connectors-info` | GET | List available connectors and their fields |
@@ -225,6 +228,36 @@ Creates a new API key for a connector. Requires Firebase authentication.
 #### `POST /api/rotate`
 
 Rotates an existing `usr_...` key, revoking the old one.
+
+### User (Firebase authentication)
+
+| Route | Method | Description |
+|-------|--------|-------------|
+| `GET /api/user/profile` | GET | Subscription status and key count |
+| `GET /api/user/keys` | GET | The user's keys (metadata only) |
+| `GET /api/user/keys/:prefix/settings` | GET | One key's settings for the edit form: the values of text and URL fields, and for each secret only whether one is saved |
+| `PATCH /api/user/keys/:prefix` | PATCH | Edit one key's label and settings in place (30 edits an hour per user) |
+| `DELETE /api/user/keys/:prefix` | DELETE | Revoke one key |
+| `POST /api/user/claim-key` | POST | Claim a legacy key by presenting it |
+
+`PATCH /api/user/keys/:prefix` keeps the `usr_` key, so MCP client URLs keep working. MCP servers cache resolved credentials for up to a minute, so an edit reaches them within about a minute.
+
+```json
+{
+  "label": "Play Console (statistics)",
+  "credentials": {
+    "play_oauth_refresh_token": "1//new-token",
+    "play_oauth_client_secret": "",
+    "play_reports_bucket": "gs://pubsite_prod_rev_01234567890123456789"
+  },
+  "clear_fields": ["play_service_account_json"]
+}
+```
+
+- Text and URL fields take the value sent; a blank value clears an optional one.
+- A secret (password field) sent blank keeps its saved value, so secrets never have to be shown or typed again.
+- `clear_fields` removes saved values on purpose, e.g. a key file when switching to OAuth sign-in.
+- Fields left out keep their saved values. The result must pass the connector's own checks, like a new connection.
 
 ### Internal
 
@@ -397,6 +430,7 @@ Neither alone is useful — the encrypted data without the key is indecipherable
 - Stripe webhook events filtered by `STRIPE_PRICE_ID` to prevent cross-product interference
 - Admin endpoints require a separate `ADMIN_API_KEY`
 - Public registration and rotation endpoints are rate-limited per IP
+- Editing a connection needs the signed-in owner; saved secrets are never sent back to the browser, only whether each one is set
 - Admin key revocation uses exact-match only (no partial prefix matching)
 
 ### Operational Recommendations

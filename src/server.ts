@@ -3,7 +3,7 @@ import express from 'express';
 import cors from 'cors';
 import { KeyDB } from './db.js';
 import { encrypt, decrypt, hashKey, generateApiKey, keyPrefix } from './crypto.js';
-import { CONNECTORS, validateCredentials } from './connectors.js';
+import { applyCredentialUpdate, CONNECTORS, describeSavedFields, validateCredentials } from './connectors.js';
 import { RateLimiter } from './rate-limiter.js';
 import { userAuth, requireActiveSubscription, requireKeyOwnership } from './auth-middleware.js';
 import { isFirebaseConfigured } from './firebase-admin.js';
@@ -15,6 +15,7 @@ const KEY_PREFIX_PATTERN = /^usr_[a-f0-9]{8}\.\.\.[a-f0-9]{4}$/i;
 // Rate limiters
 const registerLimiter = new RateLimiter(5, 60 * 60 * 1000);   // 5/hour
 const rotateLimiter = new RateLimiter(10, 60 * 60 * 1000);    // 10/hour
+const updateLimiter = new RateLimiter(30, 60 * 60 * 1000);    // 30/hour
 
 // --- Middleware ---
 app.set('trust proxy', config.trustProxy);
@@ -250,6 +251,118 @@ app.delete('/api/user/keys/:prefix', userAuth, (req, res) => {
   }
   db.logEvent('revoke', prefix, null, req.ip || null);
   res.json({ message: 'Key revoked successfully' });
+});
+
+// Rate limit by signed-in user rather than by IP: portal requests all reach this service from the
+// portal's own address, so an IP limit would be shared by every user.
+function limitPerUser(limiter: RateLimiter) {
+  return (req: express.Request, res: express.Response, next: express.NextFunction): void => {
+    const result = limiter.check(`user:${req.user!.uid}`);
+    if (!result.allowed) {
+      const retryAfterSec = Math.ceil(result.retryAfterMs / 1000);
+      res.set('Retry-After', String(retryAfterSec));
+      res.status(429).json({ error: 'Too many requests', retry_after_seconds: retryAfterSec });
+      return;
+    }
+    next();
+  };
+}
+
+// Decrypt a key's saved credentials (undefined if they can't be read).
+function savedCredentials(row: { credentials_encrypted: string; credentials_iv: string; credentials_tag: string }): Record<string, unknown> | undefined {
+  try {
+    const plaintext = decrypt(
+      { ciphertext: row.credentials_encrypted, iv: row.credentials_iv, tag: row.credentials_tag },
+      config.encryptionSecret
+    );
+    const parsed = JSON.parse(plaintext);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : undefined;
+  } catch (err) {
+    console.error('Decryption failed:', err);
+    return undefined;
+  }
+}
+
+// A connection's settings for the portal's edit form: the values of text and URL fields, and for
+// each secret only whether one is saved (secrets are never sent back).
+app.get('/api/user/keys/:prefix/settings', userAuth, (req, res) => {
+  const prefix = req.params.prefix;
+  if (!KEY_PREFIX_PATTERN.test(prefix)) {
+    res.status(400).json({ error: 'Invalid key prefix format' });
+    return;
+  }
+  const row = db.getUserKey(prefix, req.user!.uid);
+  const connector = row ? CONNECTORS[row.connector_id] : undefined;
+  if (!row || !connector) {
+    res.status(404).json({ error: 'Key not found or already revoked' });
+    return;
+  }
+  const credentials = savedCredentials(row);
+  if (!credentials) {
+    res.status(500).json({ error: 'Failed to decrypt credentials' });
+    return;
+  }
+  res.json({
+    key_prefix: row.key_prefix,
+    label: row.label,
+    connector_id: row.connector_id,
+    connector_label: connector.label,
+    fields: describeSavedFields(row.connector_id, credentials),
+  });
+});
+
+// Change a connection's label or settings in place. The usr_ key stays the same, so MCP client
+// URLs keep working. A secret left blank keeps its saved value; clear_fields removes saved values.
+app.patch('/api/user/keys/:prefix', userAuth, limitPerUser(updateLimiter), (req, res) => {
+  const prefix = req.params.prefix;
+  if (!KEY_PREFIX_PATTERN.test(prefix)) {
+    res.status(400).json({ error: 'Invalid key prefix format' });
+    return;
+  }
+  const { label, credentials, clear_fields } = req.body ?? {};
+  if (label !== undefined && (typeof label !== 'string' || !label.trim() || label.length > 100)) {
+    res.status(400).json({ error: 'Label is required (max 100 chars)' });
+    return;
+  }
+  if (credentials !== undefined && (!credentials || typeof credentials !== 'object' || Array.isArray(credentials))) {
+    res.status(400).json({ error: 'credentials must be an object' });
+    return;
+  }
+  if (clear_fields !== undefined && (!Array.isArray(clear_fields) || clear_fields.some((key) => typeof key !== 'string'))) {
+    res.status(400).json({ error: 'clear_fields must be a list of field names' });
+    return;
+  }
+
+  const row = db.getUserKey(prefix, req.user!.uid);
+  if (!row) {
+    res.status(404).json({ error: 'Key not found or already revoked' });
+    return;
+  }
+  const current = savedCredentials(row);
+  if (!current) {
+    res.status(500).json({ error: 'Failed to decrypt credentials' });
+    return;
+  }
+
+  const result = applyCredentialUpdate(row.connector_id, current, credentials ?? {}, clear_fields ?? []);
+  if (!result.valid) {
+    res.status(400).json({ error: result.error });
+    return;
+  }
+
+  const newLabel = typeof label === 'string' ? label.trim() : row.label;
+  const encrypted = encrypt(JSON.stringify(result.credentials), config.encryptionSecret);
+  if (!db.updateCredentials(row.key_hash, newLabel, encrypted)) {
+    res.status(404).json({ error: 'Key not found or already revoked' });
+    return;
+  }
+  db.logEvent('update', row.key_prefix, null, req.ip || null);
+  res.json({
+    message: 'Connection updated. The key and its URLs stay the same; MCP servers use the new settings within a minute.',
+    key_prefix: row.key_prefix,
+    label: newLabel,
+    connector_id: row.connector_id,
+  });
 });
 
 // Claim a legacy key (no owner) by presenting the full key

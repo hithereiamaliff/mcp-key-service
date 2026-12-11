@@ -799,6 +799,61 @@ export function validateCredentials(
   return { valid: true, credentials: normalized };
 }
 
+// One field of a saved connection, as the portal's edit form may show it: the value of a text or
+// URL field, but for a secret (password field) only whether one is saved. Secrets never leave the
+// service once saved.
+export interface SavedField extends ConnectorField {
+  saved: boolean;
+  value?: string;
+}
+
+export function describeSavedFields(connectorId: string, credentials: Record<string, unknown>): SavedField[] {
+  const connector = CONNECTORS[connectorId];
+  if (!connector) return [];
+  return connector.fields.map((field) => {
+    const stored = credentials[field.key];
+    const saved = typeof stored === 'string' && stored.trim() !== '';
+    return field.type === 'password' ? { ...field, saved } : { ...field, saved, value: saved ? (stored as string) : '' };
+  });
+}
+
+// Apply an edit to a connection's saved credentials, then check the result with the connector's
+// rules. Text and URL fields take the value sent (blank clears an optional one). A password field
+// left blank keeps its saved secret, so secrets never have to be shown or typed again;
+// clearFields removes saved values on purpose (e.g. a key file when switching to OAuth sign-in).
+// Fields that aren't sent keep their saved values.
+export function applyCredentialUpdate(
+  connectorId: string,
+  current: Record<string, unknown>,
+  update: Record<string, unknown>,
+  clearFields: string[] = []
+): { valid: boolean; error?: string; credentials?: Record<string, unknown> } {
+  const connector = CONNECTORS[connectorId];
+  if (!connector) {
+    return { valid: false, error: `Unknown connector: ${connectorId}` };
+  }
+  const fields = new Map(connector.fields.map((field) => [field.key, field]));
+  for (const key of [...Object.keys(update), ...clearFields]) {
+    if (!fields.has(key)) {
+      return { valid: false, error: `${connector.label} has no field "${key}"` };
+    }
+  }
+
+  const merged: Record<string, unknown> = { ...current };
+  for (const key of clearFields) delete merged[key];
+  for (const [key, value] of Object.entries(update)) {
+    const field = fields.get(key)!;
+    if (typeof value !== 'string') {
+      return { valid: false, error: `Field ${field.label} must be a string` };
+    }
+    const trimmed = value.trim();
+    if (field.type === 'password' && trimmed === '') continue; // blank: keep the saved secret
+    if (trimmed === '') delete merged[key];
+    else merged[key] = trimmed;
+  }
+  return validateCredentials(connectorId, merged);
+}
+
 // Check if a server_id is allowed to access a connector's credentials
 export function isServerAllowed(connectorId: string, serverId: string): boolean {
   const connector = CONNECTORS[connectorId];
