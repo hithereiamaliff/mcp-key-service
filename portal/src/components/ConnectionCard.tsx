@@ -221,22 +221,26 @@ export default function ConnectionCard({ connection, previewMode = false, onRevo
             </button>
           </div>
         ) : connection.url_saved ? (
-          <div className="mt-1 flex flex-wrap items-center gap-2">
-            <button
-              onClick={handleShowUrl}
-              disabled={previewMode || urlBusy}
-              className="text-xs px-3 py-1 rounded border border-[var(--border)] hover:bg-[var(--bg-secondary)] disabled:opacity-50"
-            >
-              {urlBusy ? 'Verifying...' : 'Show URL'}
-            </button>
-            <span className="text-xs text-[var(--text-secondary)]">You'll be asked to sign in again each time.</span>
-            <button
-              onClick={handleForgetUrl}
-              disabled={previewMode || urlBusy}
-              className="text-xs px-2 py-1 rounded hover:bg-[var(--bg-secondary)] text-[var(--text-secondary)] disabled:opacity-50"
-            >
-              Forget saved URL
-            </button>
+          <div className="mt-1 space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                onClick={handleShowUrl}
+                disabled={previewMode || urlBusy}
+                className="text-xs px-3 py-1 rounded border border-[var(--border)] hover:bg-[var(--bg-secondary)] disabled:opacity-50"
+              >
+                {urlBusy ? 'Verifying...' : 'Show URL'}
+              </button>
+              <button
+                onClick={handleForgetUrl}
+                disabled={previewMode || urlBusy}
+                title="The key keeps working; the portal just stops being able to show its URL"
+                className="text-xs px-3 py-1 rounded border hover:bg-[var(--bg-secondary)] disabled:opacity-50"
+                style={{ borderColor: 'var(--warning)', color: 'var(--warning)' }}
+              >
+                Forget saved URL
+              </button>
+            </div>
+            <p className="text-xs text-[var(--text-secondary)]">You&apos;ll be asked to sign in again each time you show it.</p>
           </div>
         ) : savingUrl ? (
           <form onSubmit={handleSaveUrl} className="mt-1 space-y-2">
