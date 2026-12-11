@@ -95,8 +95,8 @@ function validateGooglePlayConsole(credentials: Record<string, unknown>): string
     const name = bucket.replace(/^gs:\/\//i, '').split('/')[0].toLowerCase();
     if (!/^pubsite_prod_[a-z0-9_]{1,49}$/.test(name)) {
       return (
-        'The Reports Bucket must be the bucket of your Play bulk reports, gs://pubsite_prod_... (Play Console → Download ' +
-        'reports → Statistics → Copy Cloud Storage URI).'
+        'The Reports Bucket must be the bucket of your Play bulk reports, gs://pubsite_prod_... (Play Console → Manage ' +
+        'account → Play apps reports → Statistics → Copy Cloud Storage URI).'
       );
     }
   }
@@ -671,9 +671,9 @@ export const CONNECTORS: Record<string, Connector> = {
         required: false,
         placeholder: 'gs://pubsite_prod_rev_01234567890123456789',
         helpText:
-          'Optional. For the install, store listing and rating statistics: Play Console → Download reports → Statistics → ' +
-          'Copy Cloud Storage URI. The account needs the account-level permission "View app information and download bulk ' +
-          'reports".',
+          'Optional. For the install, store listing and rating statistics: Play Console → Manage account → Play apps ' +
+          'reports → Statistics → Copy Cloud Storage URI. The account needs the account-level permission "View app ' +
+          'information and download bulk reports".',
       },
       {
         key: 'play_allow_writes',
