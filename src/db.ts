@@ -17,7 +17,13 @@ export interface KeyRow {
   revoked: number;
   user_id: string | null;
   status: string;
+  // An encrypted copy of the key, so its owner can see the MCP URL again (null for keys made before)
+  key_encrypted: string | null;
+  key_iv: string | null;
+  key_tag: string | null;
 }
+
+type EncryptedCopy = { ciphertext: string; iv: string; tag: string };
 
 export interface KeyMetadata {
   key_prefix: string;
@@ -28,6 +34,8 @@ export interface KeyMetadata {
   usage_count: number;
   user_id: string | null;
   status: string;
+  // 1 when the portal can show this key's MCP URL again
+  url_saved: number;
 }
 
 export interface UserRow {
@@ -109,6 +117,11 @@ export class KeyDB {
     if (!colNames.has('status')) {
       this.db.exec("ALTER TABLE keys ADD COLUMN status TEXT DEFAULT 'active'");
     }
+    // An encrypted copy of each key (same AES-256-GCM secret as the credentials), so its owner can see
+    // the MCP URL again after signing in again. Keys made before this column stay hash-only.
+    for (const column of ['key_encrypted', 'key_iv', 'key_tag']) {
+      if (!colNames.has(column)) this.db.exec(`ALTER TABLE keys ADD COLUMN ${column} TEXT`);
+    }
 
     // Ensure indices exist
     this.db.exec(`
@@ -125,16 +138,19 @@ export class KeyDB {
     keyPrefix: string,
     label: string,
     connectorId: string,
-    encryptedData: { ciphertext: string; iv: string; tag: string }
+    encryptedData: { ciphertext: string; iv: string; tag: string },
+    keyCopy?: EncryptedCopy
   ): void {
     this.db.prepare(`
       INSERT INTO keys (key_hash, key_prefix, label, connector_id,
-        credentials_encrypted, credentials_iv, credentials_tag, created_at, status)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active')
+        credentials_encrypted, credentials_iv, credentials_tag, created_at, status,
+        key_encrypted, key_iv, key_tag)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)
     `).run(
       keyHash, keyPrefix, label, connectorId,
       encryptedData.ciphertext, encryptedData.iv, encryptedData.tag,
-      new Date().toISOString()
+      new Date().toISOString(),
+      keyCopy?.ciphertext ?? null, keyCopy?.iv ?? null, keyCopy?.tag ?? null
     );
   }
 
@@ -145,16 +161,19 @@ export class KeyDB {
     label: string,
     connectorId: string,
     encryptedData: { ciphertext: string; iv: string; tag: string },
-    userId: string
+    userId: string,
+    keyCopy?: EncryptedCopy
   ): void {
     this.db.prepare(`
       INSERT INTO keys (key_hash, key_prefix, label, connector_id,
-        credentials_encrypted, credentials_iv, credentials_tag, created_at, user_id, status)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active')
+        credentials_encrypted, credentials_iv, credentials_tag, created_at, user_id, status,
+        key_encrypted, key_iv, key_tag)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)
     `).run(
       keyHash, keyPrefix, label, connectorId,
       encryptedData.ciphertext, encryptedData.iv, encryptedData.tag,
-      new Date().toISOString(), userId
+      new Date().toISOString(), userId,
+      keyCopy?.ciphertext ?? null, keyCopy?.iv ?? null, keyCopy?.tag ?? null
     );
   }
 
@@ -196,7 +215,8 @@ export class KeyDB {
   rotate(
     oldKeyHash: string,
     newKeyHash: string,
-    newKeyPrefix: string
+    newKeyPrefix: string,
+    newKeyCopy?: EncryptedCopy
   ): boolean {
     const row = this.db.prepare(
       'SELECT * FROM keys WHERE key_hash = ? AND revoked = 0'
@@ -207,12 +227,14 @@ export class KeyDB {
     const txn = this.db.transaction(() => {
       this.db.prepare(`
         INSERT INTO keys (key_hash, key_prefix, label, connector_id,
-          credentials_encrypted, credentials_iv, credentials_tag, created_at, user_id, status)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          credentials_encrypted, credentials_iv, credentials_tag, created_at, user_id, status,
+          key_encrypted, key_iv, key_tag)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         newKeyHash, newKeyPrefix, row.label, row.connector_id,
         row.credentials_encrypted, row.credentials_iv, row.credentials_tag,
-        new Date().toISOString(), row.user_id, row.status || 'active'
+        new Date().toISOString(), row.user_id, row.status || 'active',
+        newKeyCopy?.ciphertext ?? null, newKeyCopy?.iv ?? null, newKeyCopy?.tag ?? null
       );
       this.db.prepare('UPDATE keys SET revoked = 1 WHERE key_hash = ?').run(oldKeyHash);
     });
@@ -244,6 +266,22 @@ export class KeyDB {
     return result.changes === 1;
   }
 
+  // Keep an encrypted copy of a key made before copies were kept (the caller checked it is this key).
+  saveKeyCopy(keyHash: string, keyCopy: EncryptedCopy): boolean {
+    const result = this.db.prepare(
+      'UPDATE keys SET key_encrypted = ?, key_iv = ?, key_tag = ? WHERE key_hash = ? AND revoked = 0'
+    ).run(keyCopy.ciphertext, keyCopy.iv, keyCopy.tag, keyHash);
+    return result.changes === 1;
+  }
+
+  // Forget a key's copy: the key keeps working, but its URL can no longer be shown.
+  forgetKeyCopy(keyHash: string): boolean {
+    const result = this.db.prepare(
+      'UPDATE keys SET key_encrypted = NULL, key_iv = NULL, key_tag = NULL WHERE key_hash = ? AND revoked = 0'
+    ).run(keyHash);
+    return result.changes === 1;
+  }
+
   // Get a key's owner (for ownership verification)
   getKeyOwner(keyHash: string): string | null {
     const row = this.db.prepare(
@@ -255,14 +293,14 @@ export class KeyDB {
   // List all active keys (metadata only, no credentials)
   listKeys(): KeyMetadata[] {
     return this.db.prepare(
-      'SELECT key_prefix, label, connector_id, created_at, last_used, usage_count, user_id, status FROM keys WHERE revoked = 0 ORDER BY created_at DESC'
+      'SELECT key_prefix, label, connector_id, created_at, last_used, usage_count, user_id, status, (key_encrypted IS NOT NULL) AS url_saved FROM keys WHERE revoked = 0 ORDER BY created_at DESC'
     ).all() as KeyMetadata[];
   }
 
   // List keys belonging to a specific user
   listKeysByUser(userId: string): KeyMetadata[] {
     return this.db.prepare(
-      'SELECT key_prefix, label, connector_id, created_at, last_used, usage_count, user_id, status FROM keys WHERE user_id = ? AND revoked = 0 ORDER BY created_at DESC'
+      'SELECT key_prefix, label, connector_id, created_at, last_used, usage_count, user_id, status, (key_encrypted IS NOT NULL) AS url_saved FROM keys WHERE user_id = ? AND revoked = 0 ORDER BY created_at DESC'
     ).all(userId) as KeyMetadata[];
   }
 

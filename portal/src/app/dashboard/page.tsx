@@ -31,6 +31,7 @@ interface KeyMeta {
   last_used: string | null;
   usage_count: number;
   status: string;
+  url_saved?: number | boolean;
 }
 
 interface NewKey {
@@ -79,6 +80,7 @@ export default function DashboardPage() {
           last_used: new Date().toISOString(),
           usage_count: 24,
           status: 'active',
+          url_saved: 1,
         },
         {
           key_prefix: 'usr_preview02...c3d4',
@@ -172,10 +174,13 @@ export default function DashboardPage() {
     const unsub = onAuthChange((u) => {
       setUser(u);
       setLoading(false);
-      if (!u) router.push('/');
+      // In preview (development without Firebase) previewMode is switched on by the effect above, which can
+      // run after this one: don't send the preview back to the home page meanwhile.
+      const previewRequested = previewAvailable && new URLSearchParams(window.location.search).get('preview') === '1';
+      if (!u && !previewRequested) router.push('/');
     });
     return unsub;
-  }, [fetchData, previewMode, router]);
+  }, [fetchData, previewAvailable, previewMode, router]);
 
   useEffect(() => {
     if (!previewMode && user) void fetchData();

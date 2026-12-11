@@ -265,6 +265,54 @@ async function run() {
     await fs.rm(editDir, { recursive: true, force: true });
   }
 
+  // Showing a connection's URL again: helpers, the encrypted copy in the database, and the routes.
+  const { extractApiKey, isRecentSignIn, mcpUrl } = await import('../dist/mcp-url.js');
+  const sampleKey = 'usr_' + '0123456789abcdef'.repeat(2);
+  assert.equal(mcpUrl('google-play-console', sampleKey), `https://mcp.techmavie.digital/googleplayconsole/mcp?api_key=${sampleKey}`);
+  assert.equal(extractApiKey(`https://mcp.techmavie.digital/googleplayconsole/mcp/${sampleKey}`), sampleKey);
+  assert.equal(extractApiKey(`https://mcp.techmavie.digital/googleplayconsole/mcp?api_key=${sampleKey.toUpperCase().replace('USR_', 'usr_')}`), sampleKey);
+  assert.equal(extractApiKey(`  ${sampleKey}  `), sampleKey);
+  assert.equal(extractApiKey(`${sampleKey}0`), undefined, 'one character too many is not a key');
+  assert.equal(extractApiKey('https://mcp.techmavie.digital/googleplayconsole/mcp'), undefined);
+  const nowMs = Date.UTC(2026, 11, 11, 7, 0, 0);
+  assert.equal(isRecentSignIn(nowMs / 1000 - 30, nowMs), true);
+  assert.equal(isRecentSignIn(nowMs / 1000 - 121, nowMs), false, 'a sign-in more than two minutes old is not enough');
+  assert.equal(isRecentSignIn(undefined, nowMs), false);
+
+  const urlDir = path.join(rootDir, '.tmp-smoke-url');
+  await fs.rm(urlDir, { recursive: true, force: true });
+  const urlDb = new KeyDB(urlDir);
+  try {
+    const secret = Buffer.from(encryptionSecret, 'hex');
+    urlDb.createUser('owner-uid', 'owner@example.com', null);
+    const newKey = generateApiKey();
+    urlDb.registerWithUser(hashKey(newKey), keyPrefix(newKey), 'New', 'google-play-console', encrypt('{}', secret), 'owner-uid', encrypt(newKey, secret));
+    const oldKey = generateApiKey();
+    urlDb.registerWithUser(hashKey(oldKey), keyPrefix(oldKey), 'Old', 'google-play-console', encrypt('{}', secret), 'owner-uid');
+    const listed = Object.fromEntries(urlDb.listKeysByUser('owner-uid').map((key) => [key.label, key.url_saved]));
+    assert.deepEqual(listed, { New: 1, Old: 0 });
+    const newRow = urlDb.getUserKey(keyPrefix(newKey), 'owner-uid');
+    assert.equal(decrypt({ ciphertext: newRow.key_encrypted, iv: newRow.key_iv, tag: newRow.key_tag }, secret), newKey);
+    assert.equal(newRow.key_encrypted.includes(newKey.slice(4)), false, 'the copy is encrypted, not the key itself');
+    const oldRow = urlDb.getUserKey(keyPrefix(oldKey), 'owner-uid');
+    assert.equal(oldRow.key_encrypted, null, 'keys made before stay hash-only until their URL is pasted once');
+    assert.equal(urlDb.saveKeyCopy(oldRow.key_hash, encrypt(oldKey, secret)), true);
+    assert.equal(urlDb.forgetKeyCopy(newRow.key_hash), true);
+    assert.deepEqual(Object.fromEntries(urlDb.listKeysByUser('owner-uid').map((key) => [key.label, key.url_saved])), { New: 0, Old: 1 });
+    assert.ok(urlDb.resolve(hashKey(newKey), 'google-play-console'), 'forgetting the copy leaves the key working');
+    const rotatedKey = generateApiKey();
+    assert.equal(urlDb.rotate(hashKey(oldKey), hashKey(rotatedKey), keyPrefix(rotatedKey), encrypt(rotatedKey, secret)), true);
+    const rotatedRow = urlDb.getUserKey(keyPrefix(rotatedKey), 'owner-uid');
+    assert.equal(decrypt({ ciphertext: rotatedRow.key_encrypted, iv: rotatedRow.key_iv, tag: rotatedRow.key_tag }, secret), rotatedKey, 'a rotated key keeps a copy of the new key');
+  } finally {
+    urlDb.close();
+    await fs.rm(urlDir, { recursive: true, force: true });
+  }
+  for (const [method, suffix] of [['POST', '/url/reveal'], ['PUT', '/url'], ['DELETE', '/url']]) {
+    const routeCheck = await request(`/api/user/keys/usr_0123abcd...ef01${suffix}`, { method, headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    assert.equal(routeCheck.status, 503, `${method} ${suffix} needs a signed-in portal user`);
+  }
+
   // The edit routes need a signed-in portal user (Firebase), like the other /api/user routes.
   assert.equal((await request('/api/user/keys/usr_0123abcd...ef01/settings')).status, 503);
   assert.equal(
@@ -527,6 +575,8 @@ async function run() {
   const secondKeyMetadata = listBeforeRevoke.body.keys.find((entry) => entry.label === 'Second key');
   assert.ok(rotatedKeyMetadata);
   assert.ok(secondKeyMetadata);
+  assert.equal(rotatedKeyMetadata.url_saved, 1, 'a rotated key keeps a copy, so its URL can be shown again');
+  assert.equal(secondKeyMetadata.url_saved, 1, 'a new key keeps a copy');
 
   const revoke = await request(`/admin/keys/${encodeURIComponent(secondKeyMetadata.key_prefix)}`, {
     method: 'DELETE',

@@ -28,7 +28,8 @@ export default function KeyDisplay({ apiKey, label, usage, onDismiss }: Props) {
         Connection Created: {label}
       </h3>
       <p className="text-sm text-[var(--text-secondary)] mb-4">
-        Save this API key now — it cannot be retrieved later.
+        Copy the URL into your MCP client now. You can show it again later with Show URL on this connection,
+        after signing in again.
       </p>
 
       <div className="space-y-3">
