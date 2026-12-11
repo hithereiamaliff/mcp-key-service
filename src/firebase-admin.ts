@@ -28,10 +28,29 @@ export function isFirebaseConfigured(): boolean {
   return initialized;
 }
 
-// A Firebase account for someone who signs up with a passkey (no email, no Google or GitHub).
-export async function createPasskeyUser(uid: string, displayName: string | undefined): Promise<void> {
+// A Firebase account for someone who signs up with a passkey. Its email starts unverified: the portal
+// asks Firebase to send the verification link right after the first sign-in.
+export async function createPasskeyUser(uid: string, displayName: string | undefined, email: string): Promise<void> {
   ensureInitialized();
-  await getAuth().createUser({ uid, ...(displayName ? { displayName } : {}) });
+  await getAuth().createUser({ uid, email, emailVerified: false, ...(displayName ? { displayName } : {}) });
+}
+
+// Whether any Firebase account (Google, GitHub or passkey) already has this email.
+export async function emailInUse(email: string): Promise<boolean> {
+  ensureInitialized();
+  try {
+    await getAuth().getUserByEmail(email);
+    return true;
+  } catch (err) {
+    if ((err as { code?: string }).code === 'auth/user-not-found') return false;
+    throw err;
+  }
+}
+
+// Correct a passkey account's unverified email (a typo at sign-up).
+export async function setUnverifiedEmail(uid: string, email: string): Promise<void> {
+  ensureInitialized();
+  await getAuth().updateUser(uid, { email, emailVerified: false });
 }
 
 // A custom token for a verified passkey: the portal exchanges it for a normal Firebase session.

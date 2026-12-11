@@ -24,6 +24,7 @@ export default function LandingPage() {
   const [passkeySupported, setPasskeySupported] = useState(true);
   const [showPasskeySignup, setShowPasskeySignup] = useState(false);
   const [passkeyDisplayName, setPasskeyDisplayName] = useState('');
+  const [passkeyEmail, setPasskeyEmail] = useState('');
   const router = useRouter();
 
   useEffect(() => {
@@ -103,7 +104,7 @@ export default function LandingPage() {
     setAuthLoading(true);
     setError('');
     try {
-      await signUpWithPasskey(passkeyDisplayName);
+      await signUpWithPasskey(passkeyDisplayName, passkeyEmail);
     } catch (err) {
       setError(passkeyErrorMessage(err));
     } finally {
@@ -213,6 +214,19 @@ export default function LandingPage() {
           ) : (
             <form onSubmit={handlePasskeySignUp} className="space-y-3 rounded-lg border border-[var(--border)] p-4 bg-[var(--bg-secondary)]">
               <div>
+                <label className="block text-sm font-medium mb-1">Email</label>
+                <input
+                  type="email"
+                  value={passkeyEmail}
+                  onChange={e => setPasskeyEmail(e.target.value)}
+                  maxLength={254}
+                  required
+                  autoComplete="email"
+                  placeholder="you@example.com"
+                  className="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--bg)] text-[var(--text)]"
+                />
+              </div>
+              <div>
                 <label className="block text-sm font-medium mb-1">Your name (optional)</label>
                 <input
                   type="text"
@@ -224,8 +238,9 @@ export default function LandingPage() {
                 />
               </div>
               <p className="text-xs text-[var(--text-secondary)]">
-                Your device saves a passkey and unlocks it with Face ID, a fingerprint or your screen lock. No email or
-                password needed. You can link Google or GitHub later as a backup.
+                Your device saves a passkey and unlocks it with Face ID, a fingerprint or your screen lock; no password.
+                We&apos;ll email you a link to verify your address before you can add connections. You can link Google
+                or GitHub later as a backup.
               </p>
               <div className="flex gap-2">
                 <button

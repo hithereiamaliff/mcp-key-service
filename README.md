@@ -27,11 +27,11 @@ Both run as Docker containers and communicate over an internal Docker network. T
 - Built-in IP rate limiting for public registration and rotation (per signed-in user for edits)
 - Connections can be edited in place: the `usr_` key, and every MCP client URL using it, stays the same
 - Owners can see a connection's MCP URL again (Show URL), after a fresh Google, GitHub or passkey sign-in every time
-- Passkey sign-in (our own WebAuthn, no email needed), signed in to Firebase with custom tokens
+- Passkey sign-in (our own WebAuthn), signed in to Firebase with custom tokens; passkey accounts verify their email
 
 ### Portal
 - Firebase Authentication (Google and GitHub sign-in, and passkeys)
-- Create an account with only a passkey; the dashboard then suggests linking Google or GitHub as a backup
+- Create an account with a passkey and an email address, verified by the link Firebase sends; the dashboard then suggests linking Google or GitHub as a backup
 - Passkeys in Linked Accounts: add one per device, remove any but the last way to sign in
 - Google/GitHub account linking (link multiple sign-in methods)
 - Stripe subscription billing with promotion code support
@@ -196,6 +196,7 @@ The portal runs on `http://localhost:3000` and the backend on `http://localhost:
 | `/api/user/passkeys` | GET | The user's passkeys |
 | `/api/user/passkeys/{options,verify}` | POST | Add a passkey to the signed-in account |
 | `/api/user/passkeys/[id]` | DELETE | Remove a passkey (never the last way to sign in) |
+| `/api/user/email` | POST | Correct the unverified email of an account made with a passkey |
 | `/api/connections/[prefix]/url` | PUT | Save the URL of a connection made before URLs were kept |
 | `/api/connections/[prefix]/url` | DELETE | Forget the saved URL (the key keeps working) |
 | `/api/rotate` | POST | Rotate an API key |
@@ -306,17 +307,19 @@ Our own WebAuthn ([SimpleWebAuthn](https://simplewebauthn.dev)). Only each passk
 
 | Route | Who | Description |
 |-------|-----|-------------|
-| `POST /api/passkeys/signup/options`, `/verify` | portal (admin key) | Create an account with a passkey: a new Firebase user (`pk_...`, no email) and its first passkey |
+| `POST /api/passkeys/signup/options`, `/verify` | portal (admin key) | Create an account with a passkey: a new Firebase user (`pk_...`) with the sign-up email, unverified, and its first passkey. An email another account uses is refused |
 | `POST /api/passkeys/login/options`, `/verify` | portal (admin key) | Sign in with any passkey saved for the site; `expect_uid` (signing in again before Show URL) refuses another account's |
 | `GET /api/user/passkeys` | signed-in user | List passkeys (name, dates, synced) |
 | `POST /api/user/passkeys/options`, `/verify` | signed-in user | Add a passkey |
 | `DELETE /api/user/passkeys/:id` | signed-in user | Remove one, unless it is the account's last way to sign in |
+| `POST /api/user/email` | signed-in passkey account | Correct an email that isn't verified yet (a typo); the portal then has Firebase send a new link |
 
 - Every passkey must verify the user (Face ID, fingerprint, PIN): possession of a device alone isn't enough.
 - Challenges are single-use, expire after five minutes and belong to one step (and, to add a passkey, one user).
 - Passkeys are bound to `WEBAUTHN_RP_ID` (default `mcpkeys.techmavie.digital`) and `WEBAUTHN_ORIGIN` (default `https://mcpkeys.techmavie.digital`, comma-separated for more).
 - Sign-up and sign-in are limited per visitor (20 and 60 an hour): the portal passes nginx's `X-Real-IP` as `X-Client-IP`, which the service trusts only with the admin key.
-- Accounts made with a passkey have no email. Stripe Checkout asks for one when they subscribe, and the webhook records it.
+- Accounts made with a passkey must verify their email: right after sign-up the portal has Firebase send its verification link (Firebase console → Authentication → Templates sets its sender name and text). Until the link is opened, the service refuses (`EMAIL_NOT_VERIFIED`) creating, rotating, editing or showing connections, claiming keys, adding or removing passkeys, and subscribing. Google and GitHub accounts come with their provider's email.
+- A passkey account's email joins the user list once verified. If a subscription ever brings an email to an account without one, the Stripe webhook records it.
 
 ### Admin
 

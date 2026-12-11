@@ -9,9 +9,11 @@ export async function POST(req: NextRequest) {
 
   const { display_name } = await req.json().catch(() => ({ display_name: null }));
 
+  // An account made with a passkey keeps its email out of the user list until the address is verified.
+  const unverifiedPasskeyEmail = auth.user!.uid.startsWith('pk_') && !auth.user!.emailVerified;
   const res = await backendPost('/admin/users', {
     firebase_uid: auth.user!.uid,
-    email: auth.user!.email,
+    email: unverifiedPasskeyEmail ? '' : auth.user!.email,
     display_name,
   });
 

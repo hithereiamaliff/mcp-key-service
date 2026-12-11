@@ -7,6 +7,10 @@ export async function POST(req: NextRequest) {
   const auth = await authenticateRequest(req);
   if (auth.error) return auth.error;
 
+  if (auth.user!.uid.startsWith('pk_') && !auth.user!.emailVerified) {
+    return NextResponse.json({ error: 'Verify your email address before subscribing.', code: 'EMAIL_NOT_VERIFIED' }, { status: 403 });
+  }
+
   const priceId = process.env.STRIPE_PRICE_ID;
   if (!priceId) {
     return NextResponse.json({ error: 'Stripe not configured' }, { status: 503 });

@@ -9,7 +9,17 @@ import ConnectionForm from '@/components/ConnectionForm';
 import ConnectionCard from '@/components/ConnectionCard';
 import KeyDisplay from '@/components/KeyDisplay';
 import LinkedAccounts from '@/components/LinkedAccounts';
-import { addPasskey, listPasskeys, passkeyErrorMessage, removePasskey, type PasskeyInfo } from '@/lib/passkeys';
+import {
+  addPasskey,
+  changeUnverifiedEmail,
+  isPasskeyAccount,
+  listPasskeys,
+  passkeyErrorMessage,
+  refreshEmailVerified,
+  removePasskey,
+  sendVerificationEmail,
+  type PasskeyInfo,
+} from '@/lib/passkeys';
 import PriceDisplay from '@/components/PriceDisplay';
 import CurrencySelector from '@/components/CurrencySelector';
 import RatesAttribution from '@/components/RatesAttribution';
@@ -58,6 +68,12 @@ export default function DashboardPage() {
   const [passkeyBusy, setPasskeyBusy] = useState(false);
   // After signing up with a passkey: suggest linking Google or GitHub as a backup.
   const [showPasskeyWelcome, setShowPasskeyWelcome] = useState(false);
+  // Accounts made with a passkey verify their email (Firebase's link) before they can do anything.
+  const [emailVerified, setEmailVerified] = useState(false);
+  const [verifyBusy, setVerifyBusy] = useState(false);
+  const [verifyMessage, setVerifyMessage] = useState('');
+  const [changingEmail, setChangingEmail] = useState(false);
+  const [newEmail, setNewEmail] = useState('');
   const fetchRequestIdRef = useRef(0);
   const router = useRouter();
   const firebaseConfigured = isFirebaseClientConfigured();
@@ -204,6 +220,73 @@ export default function DashboardPage() {
   }, [previewMode, user, refreshPasskeys]);
 
   useEffect(() => {
+    setEmailVerified(Boolean(user?.emailVerified));
+  }, [user]);
+
+  const needsVerification = !previewMode && isPasskeyAccount(user) && !emailVerified;
+
+  // Back from the link in another tab: check again when this tab is focused.
+  useEffect(() => {
+    if (!needsVerification) return;
+    const onFocus = () => {
+      void refreshEmailVerified().then(ok => {
+        if (ok) {
+          setEmailVerified(true);
+          void fetchData();
+        }
+      });
+    };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [needsVerification, fetchData]);
+
+  async function handleCheckVerified() {
+    setVerifyBusy(true);
+    setVerifyMessage('');
+    try {
+      const ok = await refreshEmailVerified();
+      setEmailVerified(ok);
+      if (ok) await fetchData();
+      else setVerifyMessage('Not verified yet: open the link in the email, then try again.');
+    } catch (err) {
+      setVerifyMessage((err as Error).message);
+    } finally {
+      setVerifyBusy(false);
+    }
+  }
+
+  async function handleResendVerification() {
+    if (!user) return;
+    setVerifyBusy(true);
+    setVerifyMessage('');
+    try {
+      await sendVerificationEmail(user);
+      setVerifyMessage(`Sent again to ${user.email}. Check your spam folder too.`);
+    } catch (err) {
+      const e = err as { code?: string; message?: string };
+      setVerifyMessage(e.code === 'auth/too-many-requests' ? 'Too many emails sent: wait a few minutes, then try again.' : e.message || 'Could not send the email.');
+    } finally {
+      setVerifyBusy(false);
+    }
+  }
+
+  async function handleChangeEmail(e: React.FormEvent) {
+    e.preventDefault();
+    setVerifyBusy(true);
+    setVerifyMessage('');
+    try {
+      await changeUnverifiedEmail(newEmail);
+      setChangingEmail(false);
+      setNewEmail('');
+      setVerifyMessage(`Email changed. We sent a new link to ${newEmail.trim().toLowerCase()}.`);
+    } catch (err) {
+      setVerifyMessage((err as Error).message);
+    } finally {
+      setVerifyBusy(false);
+    }
+  }
+
+  useEffect(() => {
     if (sessionStorage.getItem('passkey-welcome') === '1') {
       sessionStorage.removeItem('passkey-welcome');
       setShowPasskeyWelcome(true);
@@ -294,6 +377,77 @@ export default function DashboardPage() {
     <>
       <Navbar />
       <main className="max-w-4xl mx-auto px-6 py-8">
+        {needsVerification && user && (
+          <div className="mb-6 rounded-lg border-2 p-5 bg-[var(--card)]" style={{ borderColor: 'var(--warning)' }}>
+            <h2 className="font-semibold mb-1">{user.email ? 'Verify your email address' : 'Add your email address'}</h2>
+            <p className="text-sm text-[var(--text-secondary)] mb-3">
+              {user.email ? (
+                <>
+                  We sent a link to <strong>{user.email}</strong>. Open it to start using MCP Key Service: until then you
+                  can&apos;t add connections, show URLs or subscribe.
+                </>
+              ) : (
+                <>
+                  Accounts made with a passkey need a verified email address. Add yours and open the link we send to start
+                  using MCP Key Service.
+                </>
+              )}
+            </p>
+            {changingEmail || !user.email ? (
+              <form onSubmit={handleChangeEmail} className="flex flex-wrap gap-2">
+                <input
+                  type="email"
+                  value={newEmail}
+                  onChange={e => setNewEmail(e.target.value)}
+                  required
+                  maxLength={254}
+                  placeholder="The right email address"
+                  className="flex-1 min-w-[220px] px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--bg)] text-[var(--text)] text-sm"
+                />
+                <button
+                  type="submit"
+                  disabled={verifyBusy}
+                  className="px-3 py-2 rounded-lg text-sm text-white disabled:opacity-50"
+                  style={{ backgroundColor: 'var(--primary)' }}
+                >
+                  Save and send link
+                </button>
+                {user.email && (
+                  <button type="button" onClick={() => setChangingEmail(false)} className="px-3 py-2 rounded-lg text-sm border border-[var(--border)]">
+                    Cancel
+                  </button>
+                )}
+              </form>
+            ) : (
+              <div className="flex flex-wrap gap-2">
+                <button
+                  onClick={handleCheckVerified}
+                  disabled={verifyBusy}
+                  className="px-3 py-2 rounded-lg text-sm text-white disabled:opacity-50"
+                  style={{ backgroundColor: 'var(--primary)' }}
+                >
+                  {verifyBusy ? 'Checking...' : "I've opened the link"}
+                </button>
+                <button
+                  onClick={handleResendVerification}
+                  disabled={verifyBusy}
+                  className="px-3 py-2 rounded-lg text-sm border border-[var(--border)] hover:bg-[var(--bg-secondary)] disabled:opacity-50"
+                >
+                  Send the email again
+                </button>
+                <button
+                  onClick={() => setChangingEmail(true)}
+                  disabled={verifyBusy}
+                  className="px-3 py-2 rounded-lg text-sm text-[var(--text-secondary)] hover:bg-[var(--bg-secondary)] disabled:opacity-50"
+                >
+                  Wrong email?
+                </button>
+              </div>
+            )}
+            {verifyMessage && <p className="mt-2 text-sm text-[var(--text-secondary)]">{verifyMessage}</p>}
+          </div>
+        )}
+
         <div className="flex items-center justify-between mb-6">
           <h1 className="text-2xl font-bold">Dashboard</h1>
           {profile?.is_admin && (
@@ -367,7 +521,7 @@ export default function DashboardPage() {
         )}
 
         {/* Add Connection */}
-        {canAddConnection && (
+        {canAddConnection && !needsVerification && (
           <div className="mb-8">
             {!showForm ? (
               <div className="flex items-center gap-3">
@@ -413,7 +567,7 @@ export default function DashboardPage() {
         )}
 
         {/* Upgrade prompt for free users who have used their free connection */}
-        {!isSubscribed && effectiveUsableKeyCount > 0 && (
+        {!isSubscribed && effectiveUsableKeyCount > 0 && !needsVerification && (
           <div className="mb-8">
             <button
               onClick={() => setShowUpgradeModal(true)}
@@ -457,7 +611,7 @@ export default function DashboardPage() {
         )}
 
         {/* Upgrade Modal */}
-        {showPasskeyWelcome && user && user.providerData.length === 0 && (
+        {showPasskeyWelcome && user && user.providerData.length === 0 && !needsVerification && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50" onClick={() => setShowPasskeyWelcome(false)}>
             <div
               className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-8 max-w-md w-full mx-4 shadow-xl"
