@@ -24,6 +24,10 @@ export default function DeleteAccount({ previewMode = false }: { previewMode?: b
     setError('');
     setDeletion(null);
     setConfirmText('');
+    if (previewMode) {
+      setDeletion({ allowed: true });
+      return;
+    }
     try {
       const token = await getIdToken();
       const res = await fetch('/api/user/account', { headers: { 'Authorization': `Bearer ${token}` } });
@@ -41,6 +45,10 @@ export default function DeleteAccount({ previewMode = false }: { previewMode?: b
   async function handleDelete(e: React.FormEvent) {
     e.preventDefault();
     if (confirmText !== 'DELETE') return;
+    if (previewMode) {
+      setError('Preview only: nothing is deleted.');
+      return;
+    }
     setBusy(true);
     setError('');
     try {
@@ -90,9 +98,7 @@ export default function DeleteAccount({ previewMode = false }: { previewMode?: b
       {!open ? (
         <button
           onClick={handleOpen}
-          disabled={previewMode}
-          className="px-4 py-2 text-sm rounded-lg border hover:bg-[var(--bg-secondary)] disabled:opacity-50"
-          style={{ borderColor: 'var(--danger)', color: 'var(--danger)' }}
+          className="px-4 py-2 text-sm rounded-lg border border-[var(--danger)] text-[var(--danger)] hover:bg-[var(--danger)] hover:text-white active:scale-[0.98] transition-colors duration-200"
         >
           Delete account...
         </button>
@@ -101,7 +107,7 @@ export default function DeleteAccount({ previewMode = false }: { previewMode?: b
       ) : !deletion.allowed ? (
         <div className="space-y-3">
           <p className="text-sm" style={{ color: 'var(--warning)' }}>{deletion.reason}</p>
-          <button onClick={() => setOpen(false)} className="px-4 py-2 text-sm rounded-lg border border-[var(--border)]">
+          <button onClick={() => setOpen(false)} className="px-4 py-2 text-sm rounded-lg border border-[var(--border)] hover:bg-[var(--card-hover)] transition-colors duration-200">
             Close
           </button>
         </div>
@@ -127,12 +133,16 @@ export default function DeleteAccount({ previewMode = false }: { previewMode?: b
             <button
               type="submit"
               disabled={busy || confirmText !== 'DELETE'}
-              className="px-4 py-2 text-sm rounded-lg font-medium text-white disabled:opacity-50"
-              style={{ backgroundColor: 'var(--danger)' }}
+              className="px-4 py-2 text-sm rounded-lg font-medium text-white bg-[var(--danger)] hover:bg-[var(--danger-hover)] active:scale-[0.98] transition-colors duration-200 disabled:opacity-50 disabled:hover:bg-[var(--danger)]"
             >
               {busy ? 'Deleting...' : 'Delete my account'}
             </button>
-            <button type="button" onClick={() => setOpen(false)} disabled={busy} className="px-4 py-2 text-sm rounded-lg border border-[var(--border)]">
+            <button
+              type="button"
+              onClick={() => setOpen(false)}
+              disabled={busy}
+              className="px-4 py-2 text-sm rounded-lg border border-[var(--border)] hover:bg-[var(--card-hover)] transition-colors duration-200"
+            >
               Cancel
             </button>
           </div>
