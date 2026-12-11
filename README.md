@@ -26,13 +26,14 @@ Both run as Docker containers and communicate over an internal Docker network. T
 - Admin endpoints for user management, key revocation, and usage stats
 - Built-in IP rate limiting for public registration and rotation (per signed-in user for edits)
 - Connections can be edited in place: the `usr_` key, and every MCP client URL using it, stays the same
+- Owners can see a connection's MCP URL again (Show URL), after a fresh Google or GitHub sign-in every time
 
 ### Portal
 - Firebase Authentication (Google and GitHub sign-in)
 - Google/GitHub account linking (link multiple sign-in methods)
 - Stripe subscription billing with promotion code support
 - Stripe billing portal for subscription management
-- Dashboard with connection management (create, view, edit, revoke)
+- Dashboard with connection management (create, view, edit, show the MCP URL again, revoke)
 - Admin panel for user and key management
 - Dark/light theme support
 - Preview mode for development without Firebase
@@ -187,6 +188,9 @@ The portal runs on `http://localhost:3000` and the backend on `http://localhost:
 | `/api/connections/[prefix]` | GET | A connection's settings for the edit form (secrets are never returned) |
 | `/api/connections/[prefix]` | PATCH | Edit a connection's label and settings; its key stays the same |
 | `/api/connections/[prefix]` | DELETE | Revoke a connection |
+| `/api/connections/[prefix]/url` | POST | Show the connection's MCP URL (needs a sign-in from the last two minutes) |
+| `/api/connections/[prefix]/url` | PUT | Save the URL of a connection made before URLs were kept |
+| `/api/connections/[prefix]/url` | DELETE | Forget the saved URL (the key keeps working) |
 | `/api/rotate` | POST | Rotate an API key |
 | `/api/connectors-info` | GET | List available connectors and their fields |
 | `/api/stripe/create-checkout` | POST | Create Stripe checkout session |
@@ -238,6 +242,9 @@ Rotates an existing `usr_...` key, revoking the old one.
 | `GET /api/user/keys/:prefix/settings` | GET | One key's settings for the edit form: the values of text and URL fields, and for each secret only whether one is saved |
 | `PATCH /api/user/keys/:prefix` | PATCH | Edit one key's label and settings in place (30 edits an hour per user) |
 | `DELETE /api/user/keys/:prefix` | DELETE | Revoke one key |
+| `POST /api/user/keys/:prefix/url/reveal` | POST | The key's full MCP URL. Needs a sign-in from the last two minutes (Firebase `auth_time`), 30 an hour per user, logged as `reveal-url`, never cached |
+| `PUT /api/user/keys/:prefix/url` | PUT | Save the URL of an older key, `{ "url": "https://.../mcp?api_key=usr_..." }`: its key must hash to this key (logged as `save-url`) |
+| `DELETE /api/user/keys/:prefix/url` | DELETE | Forget the saved copy; the key keeps working (logged as `forget-url`) |
 | `POST /api/user/claim-key` | POST | Claim a legacy key by presenting it |
 
 `PATCH /api/user/keys/:prefix` keeps the `usr_` key, so MCP client URLs keep working. MCP servers cache resolved credentials for up to a minute, so an edit reaches them within about a minute.
@@ -382,7 +389,7 @@ Stored records include:
 - Revocation state
 - Audit log entries
 
-Raw API keys are never stored after registration.
+API keys are looked up by their SHA-256 hash. An encrypted copy of each key (AES-256-GCM, like the credentials) lets its owner see the MCP URL again; keys made before that feature stay hash-only until their owner pastes the URL once.
 
 ## Security Architecture
 
@@ -392,7 +399,8 @@ User credentials are never stored in plaintext. The service uses a **split-secre
 
 | Layer | What's Stored | Where |
 |-------|--------------|-------|
-| API key | SHA-256 hash only | SQLite `key_hash` column |
+| API key (lookup) | SHA-256 hash | SQLite `key_hash` column |
+| API key (Show URL) | AES-256-GCM ciphertext | SQLite `key_encrypted`, `key_iv` and `key_tag` columns |
 | Credentials | AES-256-GCM ciphertext | SQLite `credentials_encrypted` column |
 | Encryption key | `KEY_ENCRYPTION_SECRET` | `.env` file on VPS (never in database) |
 | IV + auth tag | Unique random 12-byte IV per record | SQLite `credentials_iv` and `credentials_tag` columns |
@@ -405,9 +413,11 @@ Neither alone is useful — the encrypted data without the key is indecipherable
 
 ### API Key Handling
 
-- Raw API keys (`usr_...`) are generated once, shown to the user, and **never stored**
-- Only the SHA-256 hash is kept for lookup during `/internal/resolve` calls
-- Even with full database access, API keys cannot be reversed from their hashes
+- Keys (`usr_...`) are found by their SHA-256 hash during `/internal/resolve` calls; the key itself is never used for lookups
+- So that its owner can see the MCP URL again, each key also has an encrypted copy, locked with `KEY_ENCRYPTION_SECRET` like the credentials. With the database alone, keys can't be recovered: the hash can't be reversed and the copy is encrypted. Someone with both the database and the secret could read the keys, but could already read every credential they protect
+- Showing a URL needs the signed-in owner **and** a sign-in from the last two minutes: the portal asks Google or GitHub again every time, so an open session alone (an unattended laptop, a stolen session token) isn't enough. Reveals are limited to 30 an hour per user, logged (`reveal-url`) and never cached; the portal keeps a shown URL only in page memory and hides it on close, refresh or after two minutes
+- What remains: someone who controls the owner's Google or GitHub account can pass that sign-in and copy the URLs. Use two-factor sign-in there; if a URL may have leaked, **Rotate** the key (the old URL stops working at once) or use **Forget saved URL**
+- Keys made before this feature stay hash-only until their owner pastes the URL once; the pasted key must hash to the connection's key
 
 ### Encryption Details
 
@@ -431,6 +441,7 @@ Neither alone is useful — the encrypted data without the key is indecipherable
 - Admin endpoints require a separate `ADMIN_API_KEY`
 - Public registration and rotation endpoints are rate-limited per IP
 - Editing a connection needs the signed-in owner; saved secrets are never sent back to the browser, only whether each one is set
+- Showing a connection's MCP URL needs a sign-in from the last two minutes, every time
 - Admin key revocation uses exact-match only (no partial prefix matching)
 
 ### Operational Recommendations

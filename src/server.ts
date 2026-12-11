@@ -5,6 +5,7 @@ import { KeyDB } from './db.js';
 import { encrypt, decrypt, hashKey, generateApiKey, keyPrefix } from './crypto.js';
 import { applyCredentialUpdate, CONNECTORS, describeSavedFields, validateCredentials } from './connectors.js';
 import { RateLimiter } from './rate-limiter.js';
+import { extractApiKey, isRecentSignIn, mcpUrl, RECENT_SIGN_IN_SECONDS } from './mcp-url.js';
 import { userAuth, requireActiveSubscription, requireKeyOwnership } from './auth-middleware.js';
 import { isFirebaseConfigured } from './firebase-admin.js';
 
@@ -16,6 +17,8 @@ const KEY_PREFIX_PATTERN = /^usr_[a-f0-9]{8}\.\.\.[a-f0-9]{4}$/i;
 const registerLimiter = new RateLimiter(5, 60 * 60 * 1000);   // 5/hour
 const rotateLimiter = new RateLimiter(10, 60 * 60 * 1000);    // 10/hour
 const updateLimiter = new RateLimiter(30, 60 * 60 * 1000);    // 30/hour
+const revealLimiter = new RateLimiter(30, 60 * 60 * 1000);    // 30/hour per user
+const saveUrlLimiter = new RateLimiter(30, 60 * 60 * 1000);   // 30/hour per user
 
 // --- Middleware ---
 app.set('trust proxy', config.trustProxy);
@@ -94,24 +97,25 @@ app.post('/api/register', registerLimiter.middleware(), (req, res, next) => {
   const prefix = keyPrefix(apiKey);
   const encrypted = encrypt(JSON.stringify(validation.credentials ?? credentials), config.encryptionSecret);
 
+  // An encrypted copy of the key lets its owner see the MCP URL again later, after signing in again.
+  const keyCopy = encrypt(apiKey, config.encryptionSecret);
   if (req.user) {
-    db.registerWithUser(hash, prefix, label.trim(), connector_id, encrypted, req.user.uid);
+    db.registerWithUser(hash, prefix, label.trim(), connector_id, encrypted, req.user.uid, keyCopy);
   } else {
-    db.register(hash, prefix, label.trim(), connector_id, encrypted);
+    db.register(hash, prefix, label.trim(), connector_id, encrypted, keyCopy);
   }
   db.logEvent('register', prefix, null, req.ip || null);
 
   const connector = CONNECTORS[connector_id];
-  const urlSegment = connector?.urlPath || connector?.servers[0] || connector_id;
 
   res.status(201).json({
     api_key: apiKey,
     label: label.trim(),
     connector_id,
     created_at: new Date().toISOString(),
-    message: 'Save this API key — it cannot be retrieved later.',
+    message: 'Save this API key. Its owner can see the URL again later from the portal, after signing in again.',
     usage: {
-      url_example: `https://mcp.techmavie.digital/${urlSegment}/mcp?api_key=${apiKey}`,
+      url_example: mcpUrl(connector_id, apiKey),
       supported_servers: connector?.servers || [],
     },
   });
@@ -140,7 +144,7 @@ app.post('/api/rotate', rotateLimiter.middleware(), (req, res, next) => {
   const newHash = hashKey(newKey);
   const newPrefix = keyPrefix(newKey);
 
-  const success = db.rotate(oldHash, newHash, newPrefix);
+  const success = db.rotate(oldHash, newHash, newPrefix, encrypt(newKey, config.encryptionSecret));
   if (!success) {
     res.status(404).json({ error: 'API key not found or already revoked' });
     return;
@@ -363,6 +367,99 @@ app.patch('/api/user/keys/:prefix', userAuth, limitPerUser(updateLimiter), (req,
     label: newLabel,
     connector_id: row.connector_id,
   });
+});
+
+// Show a connection's full MCP URL. Needs the signed-in owner AND a sign-in made in the last two minutes:
+// the portal asks Google or GitHub again before every call, so an open portal session alone isn't enough.
+// Each reveal is logged. The answer is never cached.
+app.post('/api/user/keys/:prefix/url/reveal', userAuth, limitPerUser(revealLimiter), (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const prefix = req.params.prefix;
+  if (!KEY_PREFIX_PATTERN.test(prefix)) {
+    res.status(400).json({ error: 'Invalid key prefix format' });
+    return;
+  }
+  if (!isRecentSignIn(req.user!.authTime)) {
+    res.status(401).json({
+      error: `Sign in again to see this URL (a sign-in from the last ${RECENT_SIGN_IN_SECONDS / 60} minutes is needed).`,
+      code: 'RECENT_SIGN_IN_REQUIRED',
+    });
+    return;
+  }
+  const row = db.getUserKey(prefix, req.user!.uid);
+  if (!row) {
+    res.status(404).json({ error: 'Key not found or already revoked' });
+    return;
+  }
+  if (!row.key_encrypted || !row.key_iv || !row.key_tag) {
+    res.status(404).json({
+      error: "This connection was made before URLs were kept. Paste its URL once to save it.",
+      code: 'URL_NOT_SAVED',
+    });
+    return;
+  }
+  let apiKey: string;
+  try {
+    apiKey = decrypt({ ciphertext: row.key_encrypted, iv: row.key_iv, tag: row.key_tag }, config.encryptionSecret);
+  } catch (err) {
+    console.error('Decryption failed:', err);
+    res.status(500).json({ error: 'Failed to decrypt the saved key' });
+    return;
+  }
+  if (hashKey(apiKey) !== row.key_hash) {
+    res.status(500).json({ error: 'The saved copy does not match this key' });
+    return;
+  }
+  db.logEvent('reveal-url', row.key_prefix, null, req.ip || null);
+  res.json({ url: mcpUrl(row.connector_id, apiKey), key_prefix: row.key_prefix });
+});
+
+// Save the URL of a connection made before URLs were kept: the pasted key must be this connection's own.
+app.put('/api/user/keys/:prefix/url', userAuth, limitPerUser(saveUrlLimiter), (req, res) => {
+  const prefix = req.params.prefix;
+  if (!KEY_PREFIX_PATTERN.test(prefix)) {
+    res.status(400).json({ error: 'Invalid key prefix format' });
+    return;
+  }
+  const text = req.body?.url;
+  if (typeof text !== 'string' || !text.trim() || text.length > 2000) {
+    res.status(400).json({ error: 'url is required: paste the connection\'s MCP URL' });
+    return;
+  }
+  const apiKey = extractApiKey(text);
+  if (!apiKey) {
+    res.status(400).json({ error: 'No key found: paste the full MCP URL (it contains usr_ and 32 more characters).' });
+    return;
+  }
+  const row = db.getUserKey(prefix, req.user!.uid);
+  if (!row) {
+    res.status(404).json({ error: 'Key not found or already revoked' });
+    return;
+  }
+  if (hashKey(apiKey) !== row.key_hash) {
+    res.status(400).json({ error: 'That URL belongs to another connection, or to a key that was rotated.' });
+    return;
+  }
+  db.saveKeyCopy(row.key_hash, encrypt(apiKey, config.encryptionSecret));
+  db.logEvent('save-url', row.key_prefix, null, req.ip || null);
+  res.json({ message: 'URL saved. Show URL asks you to sign in again every time.' });
+});
+
+// Forget a saved URL: the key keeps working, but the portal can no longer show it.
+app.delete('/api/user/keys/:prefix/url', userAuth, (req, res) => {
+  const prefix = req.params.prefix;
+  if (!KEY_PREFIX_PATTERN.test(prefix)) {
+    res.status(400).json({ error: 'Invalid key prefix format' });
+    return;
+  }
+  const row = db.getUserKey(prefix, req.user!.uid);
+  if (!row) {
+    res.status(404).json({ error: 'Key not found or already revoked' });
+    return;
+  }
+  db.forgetKeyCopy(row.key_hash);
+  db.logEvent('forget-url', row.key_prefix, null, req.ip || null);
+  res.json({ message: 'Saved URL removed. The key keeps working.' });
 });
 
 // Claim a legacy key (no owner) by presenting the full key

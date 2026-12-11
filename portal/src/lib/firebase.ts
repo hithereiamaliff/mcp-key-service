@@ -3,6 +3,7 @@ import {
   getAuth,
   signInWithPopup,
   linkWithPopup,
+  reauthenticateWithPopup,
   unlink,
   GoogleAuthProvider,
   GithubAuthProvider,
@@ -125,6 +126,18 @@ export async function linkGitHub(user: User) {
 
 export async function unlinkProvider(user: User, providerId: string) {
   return unlink(user, providerId);
+}
+
+// Ask Google or GitHub again (a sign-in method this account has), then return a fresh ID token that
+// carries the new sign-in time. The key service shows a saved MCP URL only after a sign-in this recent.
+export async function reauthenticate(): Promise<string | null> {
+  const a = getFirebaseAuth();
+  const user = a?.currentUser;
+  if (!user) return null;
+  const methods = user.providerData.map(p => p.providerId);
+  const provider = methods.includes('google.com') || !methods.includes('github.com') ? new GoogleAuthProvider() : new GithubAuthProvider();
+  await reauthenticateWithPopup(user, provider);
+  return user.getIdToken(true);
 }
 
 export async function getIdToken(): Promise<string | null> {

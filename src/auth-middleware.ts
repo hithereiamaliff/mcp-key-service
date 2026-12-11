@@ -10,6 +10,8 @@ declare global {
       user?: {
         uid: string;
         email: string;
+        // When the user last signed in (Firebase auth_time, seconds since 1970).
+        authTime?: number;
       };
     }
   }
@@ -36,7 +38,7 @@ export function userAuth(req: Request, res: Response, next: NextFunction): void 
       res.status(401).json({ error: 'Invalid or expired authentication token' });
       return;
     }
-    req.user = { uid: decoded.uid, email: decoded.email };
+    req.user = { uid: decoded.uid, email: decoded.email, authTime: decoded.auth_time };
     next();
   }).catch(() => {
     res.status(401).json({ error: 'Authentication failed' });
