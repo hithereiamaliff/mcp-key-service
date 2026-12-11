@@ -33,6 +33,8 @@ Both run as Docker containers and communicate over an internal Docker network. T
 - Firebase Authentication (Google and GitHub sign-in, and passkeys)
 - Create an account with a passkey and an email address, verified by the link Firebase sends; the dashboard then suggests linking Google or GitHub as a backup
 - Passkeys in Linked Accounts: add one per device, remove any but the last way to sign in
+- Delete account (after a fresh sign-in and typing DELETE); refused while a subscription is running
+- `/auth/action`: the page Firebase's verification links open (Firebase console → Authentication → Templates → Customize action URL: `https://mcpkeys.techmavie.digital/auth/action`)
 - Google/GitHub account linking (link multiple sign-in methods)
 - Stripe subscription billing with promotion code support
 - Stripe billing portal for subscription management
@@ -197,6 +199,8 @@ The portal runs on `http://localhost:3000` and the backend on `http://localhost:
 | `/api/user/passkeys/{options,verify}` | POST | Add a passkey to the signed-in account |
 | `/api/user/passkeys/[id]` | DELETE | Remove a passkey (never the last way to sign in) |
 | `/api/user/email` | POST | Correct the unverified email of an account made with a passkey |
+| `/api/user/account` | GET | Whether the account can be deleted now |
+| `/api/user/account` | DELETE | Delete the account (`{ "confirm": "DELETE" }` and a fresh sign-in) |
 | `/api/connections/[prefix]/url` | PUT | Save the URL of a connection made before URLs were kept |
 | `/api/connections/[prefix]/url` | DELETE | Forget the saved URL (the key keeps working) |
 | `/api/rotate` | POST | Rotate an API key |
@@ -254,6 +258,8 @@ Rotates an existing `usr_...` key, revoking the old one.
 | `PUT /api/user/keys/:prefix/url` | PUT | Save the URL of an older key, `{ "url": "https://.../mcp?api_key=usr_..." }`: its key must hash to this key (logged as `save-url`) |
 | `DELETE /api/user/keys/:prefix/url` | DELETE | Forget the saved copy; the key keeps working (logged as `forget-url`) |
 | `POST /api/user/claim-key` | POST | Claim a legacy key by presenting it |
+| `GET /api/user/account` | GET | Whether the account can be deleted now, and why not |
+| `DELETE /api/user/account` | DELETE | Delete the account and everything stored for it: its Firebase user, keys (their URLs stop working), saved credentials, passkeys. Needs `{ "confirm": "DELETE" }` and a sign-in from the last two minutes. Refused while a subscription is `active`, `trialing`, `past_due`, `unpaid`, `incomplete` or `paused` (one cancelled at period end stays `active` until it ends) and for admins. Stripe keeps its billing records |
 
 `PATCH /api/user/keys/:prefix` keeps the `usr_` key, so MCP client URLs keep working. MCP servers cache resolved credentials for up to a minute, so an edit reaches them within about a minute.
 

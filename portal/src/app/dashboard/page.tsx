@@ -9,9 +9,11 @@ import ConnectionForm from '@/components/ConnectionForm';
 import ConnectionCard from '@/components/ConnectionCard';
 import KeyDisplay from '@/components/KeyDisplay';
 import LinkedAccounts from '@/components/LinkedAccounts';
+import DeleteAccount from '@/components/DeleteAccount';
 import {
   addPasskey,
   changeUnverifiedEmail,
+  forgetPasskeysOnDevice,
   isPasskeyAccount,
   listPasskeys,
   passkeyErrorMessage,
@@ -335,6 +337,7 @@ export default function DashboardPage() {
     setLinkError(null);
     try {
       await removePasskey(id);
+      await forgetPasskeysOnDevice([id]);
       await refreshPasskeys();
     } catch (err) {
       setLinkError((err as Error).message);
@@ -611,6 +614,8 @@ export default function DashboardPage() {
         )}
 
         {/* Upgrade Modal */}
+        {(user || previewMode) && <DeleteAccount previewMode={previewMode} />}
+
         {showPasskeyWelcome && user && user.providerData.length === 0 && !needsVerification && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50" onClick={() => setShowPasskeyWelcome(false)}>
             <div

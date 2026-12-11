@@ -400,6 +400,48 @@ async function run() {
   const usersAfter = await request('/admin/users', { headers: adminJson });
   assert.equal(usersAfter.body.users.find((u) => u.firebase_uid === 'pk_smoke').email, 'buyer@example.com');
 
+  // Deleting an account: refused while a subscription runs (a cancelled one counts once it has ended)
+  // and for admins; otherwise everything stored for the user goes.
+  const { accountDeletion } = await import('../dist/account.js');
+  const userRow = (status, extra = {}) => ({ firebase_uid: 'u', email: '', display_name: null, stripe_customer_id: null, subscription_status: status, subscription_id: null, current_period_end: '2027-01-11T00:00:00.000Z', is_admin: 0, created_at: '', updated_at: '', ...extra });
+  assert.equal(accountDeletion(null).allowed, true, 'no stored user: nothing to keep');
+  assert.equal(accountDeletion(userRow('none')).allowed, true);
+  assert.equal(accountDeletion(userRow('canceled')).allowed, true, 'an ended subscription');
+  for (const running of ['active', 'trialing', 'past_due', 'unpaid', 'incomplete', 'paused']) {
+    const decision = accountDeletion(userRow(running));
+    assert.equal(decision.allowed, false, running);
+    assert.equal(decision.code, 'SUBSCRIPTION_RUNNING');
+  }
+  assert.match(accountDeletion(userRow('active')).reason, /current period ends on 2027-01-11/, 'cancelled at period end: still active until then');
+  assert.equal(accountDeletion(userRow('none', { is_admin: 1 })).code, 'ADMIN');
+  const delDir = path.join(rootDir, '.tmp-smoke-delete');
+  await fs.rm(delDir, { recursive: true, force: true });
+  const delDb = new KeyDB(delDir);
+  try {
+    const secret = Buffer.from(encryptionSecret, 'hex');
+    delDb.createUser('gone', 'gone@example.com', null);
+    delDb.createUser('stays', 'stays@example.com', null);
+    const goneKey = generateApiKey();
+    delDb.registerWithUser(hashKey(goneKey), keyPrefix(goneKey), 'A', 'nextcloud', encrypt('{}', secret), 'gone', encrypt(goneKey, secret));
+    const staysKey = generateApiKey();
+    delDb.registerWithUser(hashKey(staysKey), keyPrefix(staysKey), 'B', 'nextcloud', encrypt('{}', secret), 'stays');
+    delDb.savePasskey({ credential_id: 'gone-pk', user_id: 'gone', public_key: 'AQID', counter: 0, transports: '[]', device_type: null, backed_up: 0, name: 'x', created_at: new Date().toISOString() });
+    delDb.saveChallenge({ id: 'gone-ch', challenge: 'c', purpose: 'add', user_id: 'gone', display_name: null, email: null, expires_at: Date.now() + 60000 });
+    assert.deepEqual(delDb.deleteUserData('gone'), { keys: 1, passkeys: 1 });
+    assert.equal(delDb.getUser('gone'), null);
+    assert.equal(delDb.resolve(hashKey(goneKey), 'nextcloud'), null, "a deleted account's URLs stop working");
+    assert.equal(delDb.getPasskey('gone-pk'), undefined);
+    assert.equal(delDb.takeChallenge('gone-ch', 'add'), undefined);
+    assert.ok(delDb.resolve(hashKey(staysKey), 'nextcloud'), 'other accounts are untouched');
+    assert.ok(delDb.getUser('stays'));
+  } finally {
+    delDb.close();
+    await fs.rm(delDir, { recursive: true, force: true });
+  }
+  for (const method of ['GET', 'DELETE']) {
+    assert.equal((await request('/api/user/account', { method, headers: { 'Content-Type': 'application/json' }, ...(method === 'GET' ? {} : { body: '{"confirm":"DELETE"}' }) })).status, 503, `${method} /api/user/account needs a signed-in user`);
+  }
+
   // The edit routes need a signed-in portal user (Firebase), like the other /api/user routes.
   assert.equal((await request('/api/user/keys/usr_0123abcd...ef01/settings')).status, 503);
   assert.equal(
