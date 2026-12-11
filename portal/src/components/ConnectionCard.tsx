@@ -2,6 +2,7 @@
 
 import { useState } from 'react';
 import { getIdToken } from '@/lib/firebase';
+import ConnectionEditForm from './ConnectionEditForm';
 
 interface KeyMeta {
   key_prefix: string;
@@ -17,11 +18,14 @@ interface Props {
   connection: KeyMeta;
   previewMode?: boolean;
   onRevoked: () => void;
+  onUpdated?: () => void;
 }
 
-export default function ConnectionCard({ connection, previewMode = false, onRevoked }: Props) {
+export default function ConnectionCard({ connection, previewMode = false, onRevoked, onUpdated }: Props) {
   const [confirmRevoke, setConfirmRevoke] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [notice, setNotice] = useState('');
 
   async function handleRevoke() {
     if (previewMode) return;
@@ -76,16 +80,46 @@ export default function ConnectionCard({ connection, previewMode = false, onRevo
         </div>
       </div>
 
+      {notice && !editing && (
+        <p className="mt-3 text-xs" style={{ color: 'var(--success)' }}>{notice}</p>
+      )}
+
+      {editing && (
+        <ConnectionEditForm
+          prefix={connection.key_prefix}
+          onCancel={() => setEditing(false)}
+          onSaved={message => {
+            setEditing(false);
+            setNotice(message);
+            onUpdated?.();
+          }}
+        />
+      )}
+
       <div className="mt-3 flex gap-2">
         {!confirmRevoke ? (
-          <button
-            onClick={() => setConfirmRevoke(true)}
-            disabled={previewMode}
-            className="text-xs px-3 py-1 rounded border border-[var(--border)] hover:bg-[var(--bg-secondary)]"
-            style={{ color: 'var(--danger)' }}
-          >
-            {previewMode ? 'Preview' : 'Revoke'}
-          </button>
+          <>
+            {!editing && (
+              <button
+                onClick={() => {
+                  setNotice('');
+                  setEditing(true);
+                }}
+                disabled={previewMode}
+                className="text-xs px-3 py-1 rounded border border-[var(--border)] hover:bg-[var(--bg-secondary)]"
+              >
+                Edit
+              </button>
+            )}
+            <button
+              onClick={() => setConfirmRevoke(true)}
+              disabled={previewMode}
+              className="text-xs px-3 py-1 rounded border border-[var(--border)] hover:bg-[var(--bg-secondary)]"
+              style={{ color: 'var(--danger)' }}
+            >
+              {previewMode ? 'Preview' : 'Revoke'}
+            </button>
+          </>
         ) : (
           <div className="flex gap-2">
             <button

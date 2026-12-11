@@ -141,7 +141,7 @@ async function run() {
 
   // Google Play Console connector: a service account key OR all three OAuth values (like
   // Search Console), plus optional settings checked with the MCP server's own rules
-  // (package name, numeric developer account ID).
+  // (package name, numeric developer account ID, Play bulk-reports bucket).
   const play = (credentials) => validateCredentials('google-play-console', credentials);
   const playOAuth = { play_oauth_client_id: 'cid', play_oauth_client_secret: 'cs', play_oauth_refresh_token: 'rt' };
   assert.equal(play({ play_service_account_json: serviceAccount }).valid, true);
@@ -151,6 +151,9 @@ async function run() {
     true,
   );
   assert.equal(play({ ...playOAuth, play_default_package: 'com.example.app', play_allow_writes: 'yes' }).valid, true, 'OAuth instead of a key');
+  for (const bucket of ['gs://pubsite_prod_rev_01234567890123456789', 'pubsite_prod_0123456789', 'GS://PUBSITE_PROD_REV_0123/stats/installs/']) {
+    assert.equal(play({ play_service_account_json: serviceAccount, play_reports_bucket: bucket }).valid, true, bucket);
+  }
   assert.equal(
     play({ play_service_account_json: JSON.stringify({ type: 'authorized_user', client_id: 'c', client_secret: 's', refresh_token: 'r' }) }).valid,
     true,
@@ -164,6 +167,9 @@ async function run() {
   assert.match(play({ play_service_account_json: serviceAccount, play_default_package: 'example' }).error, /Android package name/);
   assert.match(play({ ...playOAuth, play_default_package: 'example' }).error, /Android package name/, 'settings are checked with OAuth too');
   assert.match(play({ play_service_account_json: serviceAccount, play_developer_id: 'acme' }).error, /Developer Account ID/);
+  for (const bucket of ['gs://my-company-backups', 'pubsite_prod_', 'https://storage.googleapis.com/pubsite_prod_1']) {
+    assert.match(play({ play_service_account_json: serviceAccount, play_reports_bucket: bucket }).error, /Reports Bucket/, bucket);
+  }
   assert.equal(isServerAllowed('google-play-console', 'google-play-console'), true);
   assert.equal(isServerAllowed('google-play-console', 'google-search-console'), false);
   assert.equal(CONNECTORS['google-play-console'].urlPath, 'googleplayconsole');
@@ -177,8 +183,93 @@ async function run() {
       'play_oauth_refresh_token',
       'play_default_package',
       'play_developer_id',
+      'play_reports_bucket',
       'play_allow_writes',
     ],
+  );
+
+  // Editing a connection in place (the portal's Edit button): text fields take the value sent, a
+  // secret left blank keeps its saved value, clear_fields removes values, and the result must still
+  // pass the connector's rules. The edit form is told only whether each secret is saved.
+  const { applyCredentialUpdate, describeSavedFields } = await import('../dist/connectors.js');
+  const savedPlay = {
+    play_oauth_client_id: 'cid',
+    play_oauth_client_secret: 'saved-client-secret',
+    play_oauth_refresh_token: 'saved-refresh-token',
+    play_developer_id: '1234567890123456789',
+    play_allow_writes: 'yes',
+  };
+  const edited = applyCredentialUpdate('google-play-console', savedPlay, {
+    play_oauth_client_id: 'cid',
+    play_oauth_client_secret: '',
+    play_oauth_refresh_token: ' new-refresh-token ',
+    play_reports_bucket: 'gs://pubsite_prod_rev_0123456789',
+    play_allow_writes: '',
+  });
+  assert.equal(edited.valid, true, edited.error);
+  assert.deepEqual(edited.credentials, {
+    play_oauth_client_id: 'cid',
+    play_oauth_client_secret: 'saved-client-secret',
+    play_oauth_refresh_token: 'new-refresh-token',
+    play_developer_id: '1234567890123456789',
+    play_reports_bucket: 'gs://pubsite_prod_rev_0123456789',
+  });
+  assert.match(applyCredentialUpdate('google-play-console', savedPlay, { play_reports_bucket: 'my-bucket' }).error, /Reports Bucket/);
+  assert.match(applyCredentialUpdate('google-play-console', savedPlay, { play_oauth_client_id: '' }).error, /needs all three/);
+  assert.match(applyCredentialUpdate('google-play-console', savedPlay, { play_secret: 'x' }).error, /has no field "play_secret"/);
+  assert.match(applyCredentialUpdate('google-play-console', savedPlay, { play_allow_writes: 1 }).error, /must be a string/);
+  const fromKeyFile = { play_service_account_json: serviceAccount, play_developer_id: '1234567890123456789' };
+  const switched = applyCredentialUpdate('google-play-console', fromKeyFile, playOAuth, ['play_service_account_json']);
+  assert.equal(switched.valid, true, 'switching from a key file to OAuth sign-in');
+  assert.equal(switched.credentials.play_service_account_json, undefined);
+  assert.match(applyCredentialUpdate('google-play-console', fromKeyFile, {}, ['play_service_account_json']).error, /Service Account JSON Key, or the OAuth/);
+  const nextcloudSaved = { nextcloud_host: 'https://cloud.example.com', nextcloud_username: 'user', nextcloud_password: 'app-pass' };
+  assert.match(applyCredentialUpdate('nextcloud', nextcloudSaved, {}, ['nextcloud_password']).error, /Missing required field/);
+  assert.equal(applyCredentialUpdate('nextcloud', nextcloudSaved, { nextcloud_password: '' }).credentials.nextcloud_password, 'app-pass');
+  const described = Object.fromEntries(describeSavedFields('google-play-console', savedPlay).map((field) => [field.key, field]));
+  assert.deepEqual([described.play_oauth_refresh_token.saved, described.play_oauth_refresh_token.value], [true, undefined]);
+  assert.deepEqual([described.play_service_account_json.saved, described.play_developer_id.value, described.play_reports_bucket.value], [false, '1234567890123456789', '']);
+  assert.equal(described.play_reports_bucket.label, 'Reports Bucket (statistics)', 'field definitions come along for the form');
+  const describedText = JSON.stringify(describeSavedFields('google-play-console', savedPlay));
+  assert.ok(!describedText.includes('saved-client-secret') && !describedText.includes('saved-refresh-token'), 'secrets are never described back');
+
+  // In place: the same key resolves to the new settings; only its owner can reach it by prefix.
+  const { KeyDB } = await import('../dist/db.js');
+  const { encrypt, decrypt, hashKey, generateApiKey, keyPrefix } = await import('../dist/crypto.js');
+  const editDir = path.join(rootDir, '.tmp-smoke-edit');
+  await fs.rm(editDir, { recursive: true, force: true });
+  const editDb = new KeyDB(editDir);
+  try {
+    const secret = Buffer.from(encryptionSecret, 'hex');
+    editDb.createUser('owner-uid', 'owner@example.com', null);
+    editDb.createUser('other-uid', 'other@example.com', null);
+    const editKey = generateApiKey();
+    const editPrefix = keyPrefix(editKey);
+    editDb.registerWithUser(hashKey(editKey), editPrefix, 'Play', 'google-play-console', encrypt(JSON.stringify(savedPlay), secret), 'owner-uid');
+    assert.equal(editDb.getUserKey(editPrefix, 'other-uid'), undefined, "another user can't reach the key");
+    const editRow = editDb.getUserKey(editPrefix, 'owner-uid');
+    assert.equal(editRow.connector_id, 'google-play-console');
+    assert.equal(editDb.updateCredentials(editRow.key_hash, 'Play (statistics)', encrypt(JSON.stringify(edited.credentials), secret)), true);
+    const resolvedEdit = editDb.resolve(hashKey(editKey), 'google-play-console');
+    assert.equal(resolvedEdit.label, 'Play (statistics)');
+    assert.deepEqual(
+      JSON.parse(decrypt({ ciphertext: resolvedEdit.credentials_encrypted, iv: resolvedEdit.credentials_iv, tag: resolvedEdit.credentials_tag }, secret)),
+      edited.credentials,
+      'the same usr_ key now resolves to the edited settings',
+    );
+    assert.equal(editDb.revokeByUser(editPrefix, 'owner-uid'), true);
+    assert.equal(editDb.getUserKey(editPrefix, 'owner-uid'), undefined, 'a revoked key cannot be edited');
+    assert.equal(editDb.updateCredentials(editRow.key_hash, 'x', encrypt('{}', secret)), false);
+  } finally {
+    editDb.close();
+    await fs.rm(editDir, { recursive: true, force: true });
+  }
+
+  // The edit routes need a signed-in portal user (Firebase), like the other /api/user routes.
+  assert.equal((await request('/api/user/keys/usr_0123abcd...ef01/settings')).status, 503);
+  assert.equal(
+    (await request('/api/user/keys/usr_0123abcd...ef01', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: '{}' })).status,
+    503,
   );
 
   // App Store Connect connector: a Team API key (Issuer ID, Key ID, .p8 key). The portal's one-line

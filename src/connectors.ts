@@ -89,6 +89,17 @@ function validateGooglePlayConsole(credentials: Record<string, unknown>): string
   if (developerId && !/^\d{5,25}$/.test(developerId)) {
     return 'The Developer Account ID must be the number in your Play Console URL (play.google.com/console/developers/<number>).';
   }
+  // Same rule as the MCP server (reportsBucketName in src/google/reports.ts): only Play's own bulk-reports buckets.
+  const bucket = value('play_reports_bucket').trim();
+  if (bucket) {
+    const name = bucket.replace(/^gs:\/\//i, '').split('/')[0].toLowerCase();
+    if (!/^pubsite_prod_[a-z0-9_]{1,49}$/.test(name)) {
+      return (
+        'The Reports Bucket must be the bucket of your Play bulk reports, gs://pubsite_prod_... (Play Console → Manage ' +
+        'account → Play apps reports → Statistics → Copy Cloud Storage URI).'
+      );
+    }
+  }
   return undefined;
 }
 
@@ -632,8 +643,8 @@ export const CONNECTORS: Record<string, Connector> = {
         required: false,
         helpText:
           'Created with both scopes: https://www.googleapis.com/auth/androidpublisher and ' +
-          'https://www.googleapis.com/auth/playdeveloperreporting. Publish the OAuth app first: refresh tokens of apps left ' +
-          'in "Testing" expire after 7 days.',
+          'https://www.googleapis.com/auth/playdeveloperreporting (add https://www.googleapis.com/auth/devstorage.read_only ' +
+          'for the statistics tools). Publish the OAuth app first: refresh tokens of apps left in "Testing" expire after 7 days.',
       },
       {
         key: 'play_default_package',
@@ -652,6 +663,17 @@ export const CONNECTORS: Record<string, Connector> = {
         helpText:
           'Optional. The number in your Play Console URL (play.google.com/console/developers/<number>). Used by the user ' +
           'and permission tools, which need the Admin permission.',
+      },
+      {
+        key: 'play_reports_bucket',
+        label: 'Reports Bucket (statistics)',
+        type: 'text',
+        required: false,
+        placeholder: 'gs://pubsite_prod_rev_01234567890123456789',
+        helpText:
+          'Optional. For the install, store listing and rating statistics: Play Console → Manage account → Play apps ' +
+          'reports → Statistics → Copy Cloud Storage URI. The account needs the account-level permission "View app ' +
+          'information and download bulk reports".',
       },
       {
         key: 'play_allow_writes',
@@ -775,6 +797,61 @@ export function validateCredentials(
   }
 
   return { valid: true, credentials: normalized };
+}
+
+// One field of a saved connection, as the portal's edit form may show it: the value of a text or
+// URL field, but for a secret (password field) only whether one is saved. Secrets never leave the
+// service once saved.
+export interface SavedField extends ConnectorField {
+  saved: boolean;
+  value?: string;
+}
+
+export function describeSavedFields(connectorId: string, credentials: Record<string, unknown>): SavedField[] {
+  const connector = CONNECTORS[connectorId];
+  if (!connector) return [];
+  return connector.fields.map((field) => {
+    const stored = credentials[field.key];
+    const saved = typeof stored === 'string' && stored.trim() !== '';
+    return field.type === 'password' ? { ...field, saved } : { ...field, saved, value: saved ? (stored as string) : '' };
+  });
+}
+
+// Apply an edit to a connection's saved credentials, then check the result with the connector's
+// rules. Text and URL fields take the value sent (blank clears an optional one). A password field
+// left blank keeps its saved secret, so secrets never have to be shown or typed again;
+// clearFields removes saved values on purpose (e.g. a key file when switching to OAuth sign-in).
+// Fields that aren't sent keep their saved values.
+export function applyCredentialUpdate(
+  connectorId: string,
+  current: Record<string, unknown>,
+  update: Record<string, unknown>,
+  clearFields: string[] = []
+): { valid: boolean; error?: string; credentials?: Record<string, unknown> } {
+  const connector = CONNECTORS[connectorId];
+  if (!connector) {
+    return { valid: false, error: `Unknown connector: ${connectorId}` };
+  }
+  const fields = new Map(connector.fields.map((field) => [field.key, field]));
+  for (const key of [...Object.keys(update), ...clearFields]) {
+    if (!fields.has(key)) {
+      return { valid: false, error: `${connector.label} has no field "${key}"` };
+    }
+  }
+
+  const merged: Record<string, unknown> = { ...current };
+  for (const key of clearFields) delete merged[key];
+  for (const [key, value] of Object.entries(update)) {
+    const field = fields.get(key)!;
+    if (typeof value !== 'string') {
+      return { valid: false, error: `Field ${field.label} must be a string` };
+    }
+    const trimmed = value.trim();
+    if (field.type === 'password' && trimmed === '') continue; // blank: keep the saved secret
+    if (trimmed === '') delete merged[key];
+    else merged[key] = trimmed;
+  }
+  return validateCredentials(connectorId, merged);
 }
 
 // Check if a server_id is allowed to access a connector's credentials

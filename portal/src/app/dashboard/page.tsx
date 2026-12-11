@@ -389,6 +389,7 @@ export default function DashboardPage() {
                   connection={key}
                   previewMode={previewMode}
                   onRevoked={fetchData}
+                  onUpdated={fetchData}
                 />
               ))}
             </div>
