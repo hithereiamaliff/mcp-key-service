@@ -1,7 +1,7 @@
 'use client';
 
 import { browserSupportsWebAuthn, startAuthentication, startRegistration } from '@simplewebauthn/browser';
-import { signInWithCustomToken } from 'firebase/auth';
+import { sendEmailVerification, signInWithCustomToken, type User } from 'firebase/auth';
 import { getFirebaseAuth, getIdToken } from './firebase';
 
 // Our own passkeys: the key service checks them and answers with a Firebase custom token, which signs
@@ -51,16 +51,49 @@ async function call(path: string, method: string, body?: unknown, token?: string
   return data;
 }
 
-// Create an account with a passkey: no email, no Google or GitHub.
-export async function signUpWithPasskey(displayName: string) {
+// Accounts made with a passkey (their Firebase uids start with pk_) must verify their email address.
+export function isPasskeyAccount(user: User | null | undefined): boolean {
+  return Boolean(user?.uid.startsWith('pk_'));
+}
+
+// Firebase sends the link; it brings the user back to the dashboard.
+export async function sendVerificationEmail(user: User): Promise<void> {
+  await sendEmailVerification(user, { url: `${window.location.origin}/dashboard` });
+}
+
+// Create an account with a passkey (no Google or GitHub). The email starts unverified: Firebase sends
+// the verification link right away, and the account can't do anything that matters until it is opened.
+export async function signUpWithPasskey(displayName: string, email: string) {
   const auth = getFirebaseAuth();
   if (!auth) throw new Error('Sign-in is not configured');
-  const { challenge_id, options } = await call('/api/passkeys/signup/options', 'POST', { display_name: displayName });
+  const { challenge_id, options } = await call('/api/passkeys/signup/options', 'POST', { display_name: displayName, email });
   const response = await startRegistration({ optionsJSON: options });
   const { custom_token } = await call('/api/passkeys/signup/verify', 'POST', { challenge_id, response, name: deviceName() });
-  // The dashboard then suggests linking Google or GitHub as a backup.
+  // After the email is verified, the dashboard suggests linking Google or GitHub as a backup.
   sessionStorage.setItem('passkey-welcome', '1');
-  return signInWithCustomToken(auth, custom_token);
+  const credential = await signInWithCustomToken(auth, custom_token);
+  await sendVerificationEmail(credential.user);
+  return credential;
+}
+
+// Correct an unverified email (a typo at sign-up), then send a new verification link.
+export async function changeUnverifiedEmail(email: string): Promise<void> {
+  const auth = getFirebaseAuth();
+  const user = auth?.currentUser;
+  if (!user) throw new Error('Sign in first');
+  await call('/api/user/email', 'POST', { email }, await getIdToken());
+  await user.reload();
+  await user.getIdToken(true);
+  await sendVerificationEmail(user);
+}
+
+// Ask Firebase again whether the email is verified (after the user opened the link).
+export async function refreshEmailVerified(): Promise<boolean> {
+  const user = getFirebaseAuth()?.currentUser;
+  if (!user) return false;
+  await user.reload();
+  await user.getIdToken(true);
+  return user.emailVerified;
 }
 
 // Sign in with any passkey saved for this site.

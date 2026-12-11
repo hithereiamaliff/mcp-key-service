@@ -57,6 +57,7 @@ export interface ChallengeRow {
   purpose: string;             // signup | login | add
   user_id: string | null;
   display_name: string | null;
+  email: string | null;        // sign-up: the email the new account starts with
   expires_at: number;          // ms since 1970
 }
 
@@ -132,6 +133,7 @@ export class KeyDB {
         purpose TEXT NOT NULL,
         user_id TEXT,
         display_name TEXT,
+        email TEXT,
         expires_at INTEGER NOT NULL
       );
 
@@ -165,6 +167,11 @@ export class KeyDB {
     // the MCP URL again after signing in again. Keys made before this column stay hash-only.
     for (const column of ['key_encrypted', 'key_iv', 'key_tag']) {
       if (!colNames.has(column)) this.db.exec(`ALTER TABLE keys ADD COLUMN ${column} TEXT`);
+    }
+
+    const challengeCols = new Set((this.db.pragma('table_info(webauthn_challenges)') as { name: string }[]).map(c => c.name));
+    if (!challengeCols.has('email')) {
+      this.db.exec('ALTER TABLE webauthn_challenges ADD COLUMN email TEXT');
     }
 
     // Ensure indices exist
@@ -510,8 +517,8 @@ export class KeyDB {
   saveChallenge(row: ChallengeRow): void {
     this.db.prepare('DELETE FROM webauthn_challenges WHERE expires_at < ?').run(Date.now());
     this.db.prepare(
-      'INSERT INTO webauthn_challenges (id, challenge, purpose, user_id, display_name, expires_at) VALUES (?, ?, ?, ?, ?, ?)'
-    ).run(row.id, row.challenge, row.purpose, row.user_id, row.display_name, row.expires_at);
+      'INSERT INTO webauthn_challenges (id, challenge, purpose, user_id, display_name, email, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+    ).run(row.id, row.challenge, row.purpose, row.user_id, row.display_name, row.email, row.expires_at);
   }
 
   // Take (and delete) a challenge: undefined when unknown, used, expired or meant for another step.

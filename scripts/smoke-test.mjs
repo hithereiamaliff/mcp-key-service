@@ -322,14 +322,39 @@ async function run() {
   assert.equal(passkeyModule.canRemovePasskey(0, 0), false, 'never the last way to sign in');
   assert.equal(passkeyModule.canRemovePasskey(1, 0), true);
   assert.equal(passkeyModule.canRemovePasskey(0, 1), true, 'Google or GitHub is still linked');
+  // Email at passkey sign-up: required, stored lower case, verified before anything that matters.
+  assert.equal(passkeyModule.normalizeEmail('  Aliff@Example.COM '), 'aliff@example.com');
+  for (const bad of ['', 'aliff', 'aliff@', '@example.com', 'a b@example.com', `${'a'.repeat(250)}@example.com`, 42]) {
+    assert.equal(passkeyModule.normalizeEmail(bad), undefined, String(bad));
+  }
+  const { needsEmailVerification } = await import('../dist/auth-middleware.js');
+  assert.equal(needsEmailVerification('pk_0123', false), true, 'a passkey account must verify its email');
+  assert.equal(needsEmailVerification('pk_0123', true), false);
+  assert.equal(needsEmailVerification('googleUid123', false), false, 'Google and GitHub accounts are not held back');
+  // A database made by the previous version gains the challenges' email column.
+  const { default: Database } = await import('better-sqlite3');
+  const oldDir = path.join(rootDir, '.tmp-smoke-old-db');
+  await fs.rm(oldDir, { recursive: true, force: true });
+  await fs.mkdir(oldDir, { recursive: true });
+  const oldDb = new Database(path.join(oldDir, 'keys.db'));
+  oldDb.exec('CREATE TABLE webauthn_challenges (id TEXT PRIMARY KEY, challenge TEXT NOT NULL, purpose TEXT NOT NULL, user_id TEXT, display_name TEXT, expires_at INTEGER NOT NULL)');
+  oldDb.close();
+  const migrated = new KeyDB(oldDir);
+  migrated.saveChallenge({ id: 'm1', challenge: 'c', purpose: 'signup', user_id: 'pk_x', display_name: null, email: 'x@example.com', expires_at: Date.now() + 60000 });
+  assert.equal(migrated.takeChallenge('m1', 'signup').email, 'x@example.com');
+  migrated.close();
+  await fs.rm(oldDir, { recursive: true, force: true });
   const settings = { rpID: 'mcpkeys.techmavie.digital', rpName: 'MCP Key Service', origins: ['https://mcpkeys.techmavie.digital'] };
   const pkDir = path.join(rootDir, '.tmp-smoke-passkeys');
   await fs.rm(pkDir, { recursive: true, force: true });
   const pkDb = new KeyDB(pkDir);
   try {
-    const signup = await passkeyModule.signupOptions(pkDb, settings, 'Aliff');
+    const signup = await passkeyModule.signupOptions(pkDb, settings, 'Aliff', 'aliff@example.com');
     assert.equal(signup.options.rp.id, 'mcpkeys.techmavie.digital');
     assert.equal(signup.options.user.name, 'Aliff');
+    const unnamed = await passkeyModule.signupOptions(pkDb, settings, '', 'someone@example.com');
+    assert.equal(unnamed.options.user.name, 'someone@example.com', 'without a name the passkey is labelled with the email');
+    assert.equal(pkDb.takeChallenge(unnamed.challenge_id, 'signup').email, 'someone@example.com', 'the sign-up remembers its email');
     assert.equal(signup.options.authenticatorSelection.residentKey, 'required');
     assert.equal(signup.options.authenticatorSelection.userVerification, 'required');
     assert.ok(pkDb.takeChallenge(signup.challenge_id, 'login') === undefined, 'a challenge only serves its own step');
@@ -360,7 +385,7 @@ async function run() {
     (await request('/api/passkeys/signup/options', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminApiKey}`, 'X-Client-IP': '203.0.113.9' }, body: '{}' })).status,
     503,
   );
-  for (const [method, route] of [['GET', '/api/user/passkeys'], ['POST', '/api/user/passkeys/options'], ['DELETE', '/api/user/passkeys/cred-1']]) {
+  for (const [method, route] of [['GET', '/api/user/passkeys'], ['POST', '/api/user/passkeys/options'], ['DELETE', '/api/user/passkeys/cred-1'], ['POST', '/api/user/email']]) {
     assert.equal((await request(route, { method, headers: { 'Content-Type': 'application/json' }, ...(method === 'GET' ? {} : { body: '{}' }) })).status, 503, `${method} ${route}`);
   }
   // A passkey account has no email; the one given to Stripe at checkout is kept, and a sync without one keeps it.

@@ -12,7 +12,7 @@ export async function authenticateRequest(req: NextRequest) {
 
   try {
     const decoded = await verifyIdToken(token);
-    return { user: { uid: decoded.uid, email: decoded.email || '' } };
+    return { user: { uid: decoded.uid, email: decoded.email || '', emailVerified: decoded.email_verified === true } };
   } catch {
     return { error: NextResponse.json({ error: 'Invalid token' }, { status: 401 }) };
   }

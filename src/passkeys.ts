@@ -10,6 +10,7 @@ import {
 } from '@simplewebauthn/server';
 import { isoBase64URL } from '@simplewebauthn/server/helpers';
 import type { KeyDB, PasskeyRow } from './db.js';
+import { PASSKEY_UID_PREFIX } from './auth-middleware.js';
 
 // Our own passkeys (WebAuthn). Only public keys are stored; the private key never leaves the user's
 // device or password manager. After a passkey is verified, the caller signs the user in to Firebase
@@ -34,7 +35,14 @@ const encoder = new TextEncoder();
 
 // A new passkey account's Firebase uid.
 export function newPasskeyUid(): string {
-  return `pk_${randomBytes(16).toString('hex')}`;
+  return `${PASSKEY_UID_PREFIX}${randomBytes(16).toString('hex')}`;
+}
+
+// An email address as Firebase stores it (lower case), or undefined if it isn't one.
+export function normalizeEmail(text: unknown): string | undefined {
+  if (typeof text !== 'string') return undefined;
+  const email = text.trim().toLowerCase();
+  return email.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? email : undefined;
 }
 
 // A name for a passkey: what the portal suggests (e.g. "iPhone"), else the day it was added.
@@ -56,9 +64,9 @@ function transportsOf(row: PasskeyRow): AuthenticatorTransportFuture[] | undefin
   }
 }
 
-function saveChallenge(db: KeyDB, challenge: string, purpose: string, userId: string | null, displayName: string | null): string {
+function saveChallenge(db: KeyDB, challenge: string, purpose: string, userId: string | null, displayName: string | null, email: string | null = null): string {
   const id = randomBytes(18).toString('base64url');
-  db.saveChallenge({ id, challenge, purpose, user_id: userId, display_name: displayName, expires_at: Date.now() + CHALLENGE_TTL_MS });
+  db.saveChallenge({ id, challenge, purpose, user_id: userId, display_name: displayName, email, expires_at: Date.now() + CHALLENGE_TTL_MS });
   return id;
 }
 
@@ -66,12 +74,10 @@ function saveChallenge(db: KeyDB, challenge: string, purpose: string, userId: st
 // way in, so possession of a device alone must not be enough.
 const AUTHENTICATOR_SELECTION = { residentKey: 'required', userVerification: 'required' } as const;
 
-// Sign-up: options for a new account's first passkey.
-export async function signupOptions(db: KeyDB, settings: WebAuthnSettings, displayName: unknown) {
+// Sign-up: options for a new account's first passkey. The caller has checked the email (format, unused).
+export async function signupOptions(db: KeyDB, settings: WebAuthnSettings, displayName: unknown, email: string) {
   const uid = newPasskeyUid();
-  const name =
-    (typeof displayName === 'string' ? displayName.replace(/\s+/g, ' ').trim().slice(0, 60) : '') ||
-    `MCP Keys account (${new Date().toISOString().slice(0, 10)})`;
+  const name = (typeof displayName === 'string' ? displayName.replace(/\s+/g, ' ').trim().slice(0, 60) : '') || email;
   const options = await generateRegistrationOptions({
     rpName: settings.rpName,
     rpID: settings.rpID,
@@ -81,7 +87,7 @@ export async function signupOptions(db: KeyDB, settings: WebAuthnSettings, displ
     attestationType: 'none',
     authenticatorSelection: AUTHENTICATOR_SELECTION,
   });
-  return { challenge_id: saveChallenge(db, options.challenge, 'signup', uid, name), options };
+  return { challenge_id: saveChallenge(db, options.challenge, 'signup', uid, name, email), options };
 }
 
 async function verifyNewPasskey(settings: WebAuthnSettings, expectedChallenge: string, response: RegistrationResponseJSON) {
@@ -118,12 +124,13 @@ function passkeyRow(userId: string, info: Awaited<ReturnType<typeof verifyNewPas
 // Sign-up: check the new passkey. The caller creates the Firebase account, then stores the passkey.
 export async function verifySignup(db: KeyDB, settings: WebAuthnSettings, challengeId: unknown, response: unknown, name: unknown) {
   const challenge = typeof challengeId === 'string' ? db.takeChallenge(challengeId, 'signup') : undefined;
-  if (!challenge?.user_id) throw new PasskeyError(400, 'This sign-up expired or was already used. Start again.');
+  if (!challenge?.user_id || !challenge.email) throw new PasskeyError(400, 'This sign-up expired or was already used. Start again.');
   const info = await verifyNewPasskey(settings, challenge.challenge, response as RegistrationResponseJSON);
   if (db.getPasskey(info.credential.id)) throw new PasskeyError(409, 'This passkey is already registered.');
   return {
     uid: challenge.user_id,
     displayName: challenge.display_name ?? undefined,
+    email: challenge.email,
     passkey: passkeyRow(challenge.user_id, info, passkeyName(name)),
   };
 }

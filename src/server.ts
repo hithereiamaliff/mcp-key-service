@@ -6,13 +6,14 @@ import { encrypt, decrypt, hashKey, generateApiKey, keyPrefix } from './crypto.j
 import { applyCredentialUpdate, CONNECTORS, describeSavedFields, validateCredentials } from './connectors.js';
 import { RateLimiter } from './rate-limiter.js';
 import { extractApiKey, isRecentSignIn, mcpUrl, RECENT_SIGN_IN_SECONDS } from './mcp-url.js';
-import { userAuth, requireActiveSubscription, requireKeyOwnership } from './auth-middleware.js';
-import { createCustomToken, createPasskeyUser, isFirebaseConfigured, linkedProviderCount } from './firebase-admin.js';
+import { userAuth, requireActiveSubscription, requireKeyOwnership, requireVerifiedEmail, needsEmailVerification } from './auth-middleware.js';
+import { createCustomToken, createPasskeyUser, emailInUse, isFirebaseConfigured, linkedProviderCount, setUnverifiedEmail } from './firebase-admin.js';
 import {
   addOptions,
   canRemovePasskey,
   describePasskey,
   loginOptions,
+  normalizeEmail,
   PasskeyError,
   signupOptions,
   verifyAdd,
@@ -33,6 +34,7 @@ const saveUrlLimiter = new RateLimiter(30, 60 * 60 * 1000);   // 30/hour per use
 const passkeySignupLimiter = new RateLimiter(20, 60 * 60 * 1000); // 20/hour per visitor (options + verify)
 const passkeyLoginLimiter = new RateLimiter(60, 60 * 60 * 1000);  // 60/hour per visitor (options + verify)
 const passkeyAddLimiter = new RateLimiter(20, 60 * 60 * 1000);    // 20/hour per user
+const emailChangeLimiter = new RateLimiter(10, 60 * 60 * 1000);   // 10/hour per user
 
 // --- Middleware ---
 app.set('trust proxy', config.trustProxy);
@@ -78,7 +80,9 @@ app.post('/api/register', registerLimiter.middleware(), (req, res, next) => {
   // If Firebase is configured, require auth + subscription
   if (isFirebaseConfigured()) {
     userAuth(req, res, () => {
-      requireActiveSubscription(db)(req, res, next);
+      requireVerifiedEmail(req, res, () => {
+        requireActiveSubscription(db)(req, res, next);
+      });
     });
   } else {
     // Legacy mode: no auth required
@@ -140,7 +144,9 @@ app.post('/api/register', registerLimiter.middleware(), (req, res, next) => {
 app.post('/api/rotate', rotateLimiter.middleware(), (req, res, next) => {
   if (isFirebaseConfigured()) {
     userAuth(req, res, () => {
-      requireKeyOwnership(db)(req, res, next);
+      requireVerifiedEmail(req, res, () => {
+        requireKeyOwnership(db)(req, res, next);
+      });
     });
   } else {
     next();
@@ -331,7 +337,7 @@ app.get('/api/user/keys/:prefix/settings', userAuth, (req, res) => {
 
 // Change a connection's label or settings in place. The usr_ key stays the same, so MCP client
 // URLs keep working. A secret left blank keeps its saved value; clear_fields removes saved values.
-app.patch('/api/user/keys/:prefix', userAuth, limitPerUser(updateLimiter), (req, res) => {
+app.patch('/api/user/keys/:prefix', userAuth, requireVerifiedEmail, limitPerUser(updateLimiter), (req, res) => {
   const prefix = req.params.prefix;
   if (!KEY_PREFIX_PATTERN.test(prefix)) {
     res.status(400).json({ error: 'Invalid key prefix format' });
@@ -386,7 +392,7 @@ app.patch('/api/user/keys/:prefix', userAuth, limitPerUser(updateLimiter), (req,
 // Show a connection's full MCP URL. Needs the signed-in owner AND a sign-in made in the last two minutes:
 // the portal asks Google or GitHub again before every call, so an open portal session alone isn't enough.
 // Each reveal is logged. The answer is never cached.
-app.post('/api/user/keys/:prefix/url/reveal', userAuth, limitPerUser(revealLimiter), (req, res) => {
+app.post('/api/user/keys/:prefix/url/reveal', userAuth, requireVerifiedEmail, limitPerUser(revealLimiter), (req, res) => {
   res.set('Cache-Control', 'no-store');
   const prefix = req.params.prefix;
   if (!KEY_PREFIX_PATTERN.test(prefix)) {
@@ -429,7 +435,7 @@ app.post('/api/user/keys/:prefix/url/reveal', userAuth, limitPerUser(revealLimit
 });
 
 // Save the URL of a connection made before URLs were kept: the pasted key must be this connection's own.
-app.put('/api/user/keys/:prefix/url', userAuth, limitPerUser(saveUrlLimiter), (req, res) => {
+app.put('/api/user/keys/:prefix/url', userAuth, requireVerifiedEmail, limitPerUser(saveUrlLimiter), (req, res) => {
   const prefix = req.params.prefix;
   if (!KEY_PREFIX_PATTERN.test(prefix)) {
     res.status(400).json({ error: 'Invalid key prefix format' });
@@ -477,7 +483,7 @@ app.delete('/api/user/keys/:prefix/url', userAuth, (req, res) => {
 });
 
 // Claim a legacy key (no owner) by presenting the full key
-app.post('/api/user/claim-key', userAuth, (req, res) => {
+app.post('/api/user/claim-key', userAuth, requireVerifiedEmail, (req, res) => {
   const { api_key } = req.body;
   if (!api_key || typeof api_key !== 'string' || !api_key.startsWith('usr_')) {
     res.status(400).json({ error: 'api_key is required and must start with usr_' });
@@ -555,14 +561,23 @@ function passkeyRoute(handler: (req: express.Request, res: express.Response) => 
   };
 }
 
-// Create an account with a passkey (no email, no Google or GitHub).
+// Create an account with a passkey (no Google or GitHub). An email is required; it starts unverified
+// and the portal has Firebase send the verification link right after the first sign-in.
 app.post('/api/passkeys/signup/options', portalOnly, requireFirebase, limitByClientIp(passkeySignupLimiter), passkeyRoute(async (req, res) => {
-  res.json(await signupOptions(db, config.webauthn, req.body?.display_name));
+  const email = normalizeEmail(req.body?.email);
+  if (!email) throw new PasskeyError(400, 'Enter a valid email address.');
+  if (await emailInUse(email)) {
+    throw new PasskeyError(409, 'An account with this email already exists. Sign in with the method you used before (Google, GitHub or a passkey).');
+  }
+  res.json(await signupOptions(db, config.webauthn, req.body?.display_name, email));
 }));
 
 app.post('/api/passkeys/signup/verify', portalOnly, requireFirebase, limitByClientIp(passkeySignupLimiter), passkeyRoute(async (req, res) => {
-  const { uid, displayName, passkey } = await verifySignup(db, config.webauthn, req.body?.challenge_id, req.body?.response, req.body?.name);
-  await createPasskeyUser(uid, displayName);
+  const { uid, displayName, email, passkey } = await verifySignup(db, config.webauthn, req.body?.challenge_id, req.body?.response, req.body?.name);
+  if (await emailInUse(email)) {
+    throw new PasskeyError(409, 'An account with this email already exists. Sign in with the method you used before (Google, GitHub or a passkey).');
+  }
+  await createPasskeyUser(uid, displayName, email);
   db.createUser(uid, '', displayName ?? null);
   db.savePasskey(passkey);
   db.logEvent('passkey-signup', null, null, clientIp(req));
@@ -581,23 +596,40 @@ app.post('/api/passkeys/login/verify', portalOnly, requireFirebase, limitByClien
   res.json({ custom_token: await createCustomToken(uid), uid });
 }));
 
+// Correct the email of a passkey account that hasn't verified it yet (a typo at sign-up). The portal then
+// has Firebase send a new verification link.
+app.post('/api/user/email', userAuth, limitPerUser(emailChangeLimiter), passkeyRoute(async (req, res) => {
+  const uid = req.user!.uid;
+  if (!needsEmailVerification(uid, req.user!.emailVerified)) {
+    throw new PasskeyError(400, 'Only an unverified email of an account made with a passkey can be changed here.');
+  }
+  const email = normalizeEmail(req.body?.email);
+  if (!email) throw new PasskeyError(400, 'Enter a valid email address.');
+  if (email !== req.user!.email && (await emailInUse(email))) {
+    throw new PasskeyError(409, 'An account with this email already exists.');
+  }
+  await setUnverifiedEmail(uid, email);
+  db.logEvent('email-change', null, null, req.ip || null);
+  res.json({ message: 'Email updated. Check that inbox for the new verification link.' });
+}));
+
 // A signed-in user's passkeys: list, add, remove (never the last way to sign in).
 app.get('/api/user/passkeys', userAuth, (req, res) => {
   res.json({ passkeys: db.listPasskeysByUser(req.user!.uid).map(describePasskey) });
 });
 
-app.post('/api/user/passkeys/options', userAuth, limitPerUser(passkeyAddLimiter), passkeyRoute(async (req, res) => {
+app.post('/api/user/passkeys/options', userAuth, requireVerifiedEmail, limitPerUser(passkeyAddLimiter), passkeyRoute(async (req, res) => {
   const accountName = req.user!.email || db.getUser(req.user!.uid)?.display_name || 'MCP Keys account';
   res.json(await addOptions(db, config.webauthn, req.user!.uid, accountName));
 }));
 
-app.post('/api/user/passkeys/verify', userAuth, limitPerUser(passkeyAddLimiter), passkeyRoute(async (req, res) => {
+app.post('/api/user/passkeys/verify', userAuth, requireVerifiedEmail, limitPerUser(passkeyAddLimiter), passkeyRoute(async (req, res) => {
   const row = await verifyAdd(db, config.webauthn, req.user!.uid, req.body?.challenge_id, req.body?.response, req.body?.name);
   db.logEvent('passkey-add', null, null, req.ip || null);
   res.status(201).json({ passkey: describePasskey({ ...row, last_used: null }) });
 }));
 
-app.delete('/api/user/passkeys/:id', userAuth, passkeyRoute(async (req, res) => {
+app.delete('/api/user/passkeys/:id', userAuth, requireVerifiedEmail, passkeyRoute(async (req, res) => {
   const uid = req.user!.uid;
   const id = req.params.id;
   const mine = db.listPasskeysByUser(uid);

@@ -12,6 +12,8 @@ declare global {
         email: string;
         // When the user last signed in (Firebase auth_time, seconds since 1970).
         authTime?: number;
+        // Whether Firebase has confirmed the email address (Google always; passkey accounts by link).
+        emailVerified?: boolean;
       };
     }
   }
@@ -39,11 +41,31 @@ export function userAuth(req: Request, res: Response, next: NextFunction): void 
       res.status(401).json({ error: 'Invalid or expired authentication token' });
       return;
     }
-    req.user = { uid: decoded.uid, email: decoded.email ?? '', authTime: decoded.auth_time };
+    req.user = { uid: decoded.uid, email: decoded.email ?? '', authTime: decoded.auth_time, emailVerified: decoded.email_verified === true };
     next();
   }).catch(() => {
     res.status(401).json({ error: 'Authentication failed' });
   });
+}
+
+// Accounts created with a passkey get Firebase uids with this prefix (see passkeys.ts).
+export const PASSKEY_UID_PREFIX = 'pk_';
+
+// A passkey account must confirm its email (the link Firebase sends) before it can do anything that
+// matters. Google and GitHub accounts come with their provider's email.
+export function needsEmailVerification(uid: string, emailVerified: boolean | undefined): boolean {
+  return uid.startsWith(PASSKEY_UID_PREFIX) && emailVerified !== true;
+}
+
+export function requireVerifiedEmail(req: Request, res: Response, next: NextFunction): void {
+  if (req.user && needsEmailVerification(req.user.uid, req.user.emailVerified)) {
+    res.status(403).json({
+      error: 'Verify your email address first: open the link we sent you, then try again.',
+      code: 'EMAIL_NOT_VERIFIED',
+    });
+    return;
+  }
+  next();
 }
 
 // Maximum number of free connections allowed without a subscription
